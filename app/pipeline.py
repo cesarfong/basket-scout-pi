@@ -381,6 +381,163 @@ def _gemini_generate_json(
     return json.loads(cleaned)
 
 
+SCAN_SHEETS_PER_CALL = 6
+STORYBOARD_TILES_PER_SHEET = 20
+
+
+def _scan_period_batches(
+    settings: Settings,
+    request: AnalyzeGameRequest,
+    label: str,
+    yt_offset: float,
+    sheets: list[Path],
+    period_idx: int,
+    n_periods: int,
+    on_progress: ProgressCallback,
+    interval_sec: float = 3.0,
+) -> tuple[dict[int, str], list[str]]:
+    """Scan every storyboard sheet of a period in batches with the scan model.
+
+    Returns candidate YouTube seconds mapped to the rim attacked in their batch, plus
+    audit notes. Each batch keeps its own attack direction, so a full-game video that
+    switches rims at halftime is still zoomed on the correct side.
+    """
+    sheet_span = STORYBOARD_TILES_PER_SHEET * interval_sec
+    batches = [
+        sheets[i : i + SCAN_SHEETS_PER_CALL] for i in range(0, len(sheets), SCAN_SHEETS_PER_CALL)
+    ]
+    direction_by_sec: dict[int, str] = {}
+    spans: list[tuple[float, float, str]] = []
+
+    for b_idx, batch in enumerate(batches):
+        start = yt_offset + b_idx * SCAN_SHEETS_PER_CALL * sheet_span
+        end = start + len(batch) * sheet_span
+        pct = 45 + int(15 * ((period_idx - 1) + b_idx / len(batches)) / n_periods)
+        on_progress(
+            JobStage.AUDITING,
+            pct,
+            f"Detectando dirección de aro y canastas en {label} "
+            f"(YT {format_mmss(start)}–{format_mmss(end)})...",
+        )
+        prompt = (
+            f"Analyze these basketball storyboard contact sheets for period {label}, "
+            f"covering YouTube time {format_mmss(start)} to {format_mmss(end)}.\n"
+            f"Team on scoreboard: {request.team_name_on_scoreboard}.\n"
+            "Each tile is labeled with its YouTube timestamp (YT MM:SS).\n"
+            "Return JSON with keys:\n"
+            '  "attack_direction": "LEFT" or "RIGHT" (which rim the team attacks),\n'
+            '  "scoreboard_increments_yt_sec": [integer YouTube seconds when team score increases],\n'
+            '  "notable_hustle_yt_sec": [up to 3 integer YouTube seconds for key rebounds/steals/coachable mistakes].'
+        )
+        res = _gemini_generate_json(
+            settings.gemini_api_key, settings.gemini_scan_model, prompt, batch
+        )
+        direction = str(res.get("attack_direction", "RIGHT")).upper()
+        if direction not in {"LEFT", "RIGHT"}:
+            direction = "RIGHT"
+        spans.append((start, end, direction))
+        raw = list(res.get("scoreboard_increments_yt_sec", []) or []) + list(
+            res.get("notable_hustle_yt_sec", []) or []
+        )
+        for sec in raw:
+            if isinstance(sec, (int, float)) and not isinstance(sec, bool):
+                direction_by_sec.setdefault(int(sec), direction)
+
+    if len({d for _, _, d in spans}) <= 1:
+        notes = [f"{label}: equipo ataca aro {spans[0][2]}"] if spans else []
+    else:
+        notes = [
+            f"{label} (YT {format_mmss(a)}–{format_mmss(b)}): equipo ataca aro {d}"
+            for a, b, d in spans
+        ]
+    return direction_by_sec, notes
+
+
+def _norm_jersey(value: object) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip().lstrip("#").strip()
+    if not text or text.lower() in {"null", "none", "unknown", "?"}:
+        return None
+    return text
+
+
+def resolve_attribution(res: dict, tracked: set[str]) -> dict:
+    """Turn a stage-2 audit response into explicit, conservative scorer/assist roles.
+
+    Points go only to the player who released the made shot and the assist only to the
+    passer. Older responses without explicit roles are attributed only when exactly one
+    tracked player appears in the play; otherwise the play counts for nobody.
+    """
+    numbers: list[str] = []
+    for raw in res.get("player_numbers", []) or []:
+        num = _norm_jersey(raw)
+        if num and num not in numbers:
+            numbers.append(num)
+
+    try:
+        basket = int(res.get("basket_points", res.get("is_direct_points", 0)) or 0)
+    except (TypeError, ValueError):
+        basket = 0
+    basket = min(max(basket, 0), 3)
+
+    scorer = _norm_jersey(res.get("scorer_number"))
+    assister = _norm_jersey(res.get("assist_number"))
+    legacy_assist = bool(res.get("is_assist", False))
+    tracked_in_play = [n for n in numbers if n in tracked]
+
+    if "scorer_number" not in res and basket and not legacy_assist and len(tracked_in_play) == 1:
+        scorer = tracked_in_play[0]
+    if "assist_number" not in res and legacy_assist and len(tracked_in_play) == 1:
+        assister = tracked_in_play[0]
+    if assister is not None and assister == scorer:
+        assister = None
+
+    for num in (scorer, assister):
+        if num and num in tracked and num not in numbers:
+            numbers.append(num)
+
+    return {
+        "player_numbers": numbers,
+        "basket_points": basket,
+        "scorer_number": scorer,
+        "assist_number": assister,
+        "is_direct_points": basket if scorer in tracked else 0,
+        "is_assist": bool(assister in tracked and (basket > 0 or legacy_assist)),
+    }
+
+
+def compute_player_stats(
+    players: list[PlayerProfile], plays: list[PlayEvent], n_periods: int
+) -> list[PlayerSummaryStats]:
+    """Aggregate per-player stats from verified plays using explicit roles."""
+    stats = {
+        p.number: PlayerSummaryStats(
+            name=p.name,
+            number=p.number,
+            estimated_distance_m=n_periods * 1150,
+        )
+        for p in players
+    }
+    for play in plays:
+        scorer = stats.get(play.scorer_number or "")
+        if scorer and play.is_direct_points:
+            scorer.points += play.is_direct_points
+        assister = stats.get(play.assist_number or "")
+        if assister and play.is_assist:
+            assister.assists += 1
+            assister.points_created += play.basket_points or 2
+        for num in set(play.player_numbers):
+            st = stats.get(num)
+            if not st:
+                continue
+            if play.category == "REBOTE":
+                st.rebounds += 1
+            elif play.category == "DEFENSA":
+                st.steals_blocks += 1
+    return list(stats.values())
+
+
 def _audit_with_gemini(
     settings: Settings,
     request: AnalyzeGameRequest,
@@ -402,6 +559,7 @@ def _audit_with_gemini(
         for p in request.players
     )
 
+    tracked_numbers = {p.number for p in request.players}
     all_plays: list[PlayEvent] = []
     audit_notes: list[str] = []
 
@@ -411,48 +569,21 @@ def _audit_with_gemini(
         if not sheets:
             continue
 
-        on_progress(
-            JobStage.AUDITING,
-            45 + int(15 * (idx - 1) / len(period_videos)),
-            f"Detectando dirección de aro y canastas en {label}...",
+        direction_by_sec, scan_notes = _scan_period_batches(
+            settings,
+            request,
+            label,
+            float(pinfo["yt_offset"]),
+            sheets,
+            idx,
+            len(period_videos),
+            on_progress,
         )
-        candidates_by_sec: dict[int, str] = {}
-        batch_starts = range(0, max(1, len(sheets) - 1), 5)
-        total_batches = len(batch_starts)
-        for b_num, b_start in enumerate(batch_starts, start=1):
-            batch = sheets[b_start : b_start + 6]
-            stage1_prompt = (
-                f"Analyze these basketball storyboard contact sheets for period {label} "
-                f"(batch {b_num}/{total_batches}).\n"
-                f"Team on scoreboard: {request.team_name_on_scoreboard}.\n"
-                f"Tracked players:\n{roster_desc}\n\n"
-                "Return JSON with keys:\n"
-                '  "tracked_player_on_court": true or false (whether any tracked player is visibly on court in this batch),\n'
-                '  "attack_direction": "LEFT" or "RIGHT" (which rim the team attacks in these frames),\n'
-                '  "scoreboard_increments_yt_sec": [integer YouTube seconds when team score increases],\n'
-                '  "notable_hustle_yt_sec": [up to 3 integer YouTube seconds for key rebounds/steals/coachable mistakes].'
-            )
-            stage1 = _gemini_generate_json(
-                settings.gemini_api_key, settings.gemini_scan_model, stage1_prompt, batch
-            )
-            direction = str(stage1.get("attack_direction", "RIGHT")).upper()
-            if direction not in {"LEFT", "RIGHT"}:
-                direction = "RIGHT"
-            on_court = bool(stage1.get("tracked_player_on_court", True))
-            audit_notes.append(
-                f"{label} (lote {b_num}/{total_batches}): aro {direction}, en cancha={on_court}"
-            )
-            if not on_court:
-                continue
+        audit_notes.extend(scan_notes)
+        candidate_secs = sorted(direction_by_sec)
 
-            for s in (
-                stage1.get("scoreboard_increments_yt_sec", [])
-                + stage1.get("notable_hustle_yt_sec", [])
-            ):
-                if isinstance(s, (int, float)):
-                    candidates_by_sec.setdefault(int(s), direction)
-
-        for c_idx, (yt_sec, direction) in enumerate(sorted(candidates_by_sec.items()), start=1):
+        for c_idx, yt_sec in enumerate(candidate_secs, start=1):
+            direction = direction_by_sec[yt_sec]
             zoom_path = zoom_dir / f"{label}_{yt_sec}.jpg"
             build_zoom_grid(pinfo["path"], pinfo["yt_offset"], yt_sec, direction, zoom_path)
 
@@ -462,6 +593,9 @@ def _audit_with_gemini(
                 f"Tracked players:\n{roster_desc}\n\n"
                 "NEVER confuse an assist/pass with a shot made by the tracked player. "
                 "Verify shoes, socks, and jersey number.\n"
+                "Report who released the made shot (scorer_number) and who delivered the "
+                "assisting pass (assist_number), tracked or not; use null when the frames "
+                "do not clearly show it.\n"
                 "Return JSON:\n"
                 '{\n'
                 '  "include_clip": true/false,\n'
@@ -469,8 +603,9 @@ def _audit_with_gemini(
                 '  "player_numbers": ["31"],\n'
                 '  "title": "Short Spanish TV title",\n'
                 '  "coach_tip": "1-sentence actionable Spanish coaching tip",\n'
-                '  "is_direct_points": 0|2|3,\n'
-                '  "is_assist": true|false,\n'
+                '  "basket_points": 0|1|2|3 (value of the made basket in this play, 0 if none),\n'
+                '  "scorer_number": "31" or null,\n'
+                '  "assist_number": "10" or null,\n'
                 '  "keyframes": [{"t_sec": 2.0, "player_number": "31", "x_px": 640, "head_y": 280, "feet_y": 420}]\n'
                 '}'
             )
@@ -492,6 +627,12 @@ def _audit_with_gemini(
                 )
                 for k in res.get("keyframes", [])
             ]
+            roles = resolve_attribution(res, tracked_numbers)
+            if roles["basket_points"] and roles["scorer_number"] is None:
+                audit_notes.append(
+                    f"{label} YT {format_mmss(yt_sec)}: canasta sin anotador verificado; "
+                    "no suma puntos a nadie."
+                )
             all_plays.append(
                 PlayEvent(
                     play_id=f"{label}_{c_idx:02d}",
@@ -499,40 +640,22 @@ def _audit_with_gemini(
                     yt_sec=yt_sec,
                     yt_timestamp=format_mmss(yt_sec),
                     category=res.get("category", "REBOTE"),
-                    player_numbers=[str(n) for n in res.get("player_numbers", [])],
+                    player_numbers=roles["player_numbers"],
                     title=str(res.get("title", f"Jugada {label}")),
                     coach_tip=str(res.get("coach_tip", "Mantener visión periférica.")),
-                    is_direct_points=int(res.get("is_direct_points", 0)),
-                    is_assist=bool(res.get("is_assist", False)),
+                    is_direct_points=roles["is_direct_points"],
+                    is_assist=roles["is_assist"],
+                    basket_points=roles["basket_points"],
+                    scorer_number=roles["scorer_number"],
+                    assist_number=roles["assist_number"],
                     clip_start_sec=clip_start,
                     clip_duration_sec=12.0,
                     keyframes=kfs,
                 )
             )
 
-    stats_by_num: dict[str, PlayerSummaryStats] = {
-        p.number: PlayerSummaryStats(
-            name=p.name,
-            number=p.number,
-            estimated_distance_m=len(period_videos) * 1150,
-        )
-        for p in request.players
-    }
-    for play in all_plays:
-        for num in play.player_numbers:
-            st = stats_by_num.get(num)
-            if not st:
-                continue
-            st.points += play.is_direct_points
-            if play.is_assist:
-                st.assists += 1
-                st.points_created += 2
-            if play.category == "REBOTE":
-                st.rebounds += 1
-            elif play.category == "DEFENSA":
-                st.steals_blocks += 1
-
-    return all_plays, list(stats_by_num.values()), audit_notes
+    stats = compute_player_stats(request.players, all_plays, len(period_videos))
+    return all_plays, stats, audit_notes
 
 
 def _interpolate_keyframe(

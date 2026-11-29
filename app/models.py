@@ -104,8 +104,19 @@ class PlayEvent(BaseModel):
     player_numbers: list[str]
     title: str
     coach_tip: str
-    is_direct_points: int = 0
-    is_assist: bool = False
+    is_direct_points: int = Field(
+        default=0, description="Points scored directly by a tracked player in this play"
+    )
+    is_assist: bool = Field(default=False, description="A tracked player delivered the assist")
+    basket_points: int = Field(
+        default=0, ge=0, le=3, description="Value of the made basket in the play (0 if none)"
+    )
+    scorer_number: str | None = Field(
+        default=None, description="Jersey of the player who released the made shot"
+    )
+    assist_number: str | None = Field(
+        default=None, description="Jersey of the player who delivered the assisting pass"
+    )
     clip_start_sec: float = 0.0
     clip_duration_sec: float = 12.0
     clip_filename: str | None = None
