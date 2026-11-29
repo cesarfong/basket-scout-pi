@@ -16,6 +16,7 @@ import subprocess
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from urllib.parse import urljoin
 
 import imageio_ffmpeg
 import yt_dlp
@@ -38,7 +39,9 @@ def ensure_ffmpeg(work_dir: str) -> str:
 def parse_m3u8(m3u8_url: str) -> list[tuple[float, float, str]]:
     """Parse an HLS playlist into (start_sec, end_sec, segment_url) tuples."""
     req = urllib.request.Request(m3u8_url, headers={"User-Agent": "Mozilla/5.0"})
-    text = urllib.request.urlopen(req, timeout=15).read().decode("utf-8")
+    with urllib.request.urlopen(req, timeout=15) as response:
+        playlist_url = response.geturl()
+        text = response.read().decode("utf-8")
     segs: list[tuple[float, float, str]] = []
     cur_t = 0.0
     cur_dur = 0.0
@@ -47,7 +50,7 @@ def parse_m3u8(m3u8_url: str) -> list[tuple[float, float, str]]:
         if line.startswith("#EXTINF:"):
             cur_dur = float(line.split(":")[1].split(",")[0])
         elif line and not line.startswith("#"):
-            segs.append((cur_t, cur_t + cur_dur, line))
+            segs.append((cur_t, cur_t + cur_dur, urljoin(playlist_url, line)))
             cur_t += cur_dur
     return segs
 
@@ -60,7 +63,8 @@ def download_periods_hls(youtube_url: str, periods: list, work_dir: str) -> None
 
     formats = {f["format_id"]: f["url"] for f in info["formats"] if "url" in f}
     v_url = formats.get("232") or formats.get("270") or formats.get("230")
-    a_url = formats.get("234-1") or formats.get("233-1") or formats.get("234-0")
+    a_url = (formats.get("234-1") or formats.get("233-1") or formats.get("234-0")
+             or formats.get("234") or formats.get("233"))
 
     v_segs = parse_m3u8(v_url)
     a_segs = parse_m3u8(a_url)
