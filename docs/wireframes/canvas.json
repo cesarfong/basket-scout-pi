@@ -1,0 +1,21 @@
+{
+  "v": 3,
+  "createdOnFiles": {"v": 1, "at": "2026-11-29T12:00:00Z"},
+  "title": "Basket Scout — Wireframes",
+  "launch": {"view": "canvas"},
+  "pages": [],
+  "boards": {
+    "Main.dc.html": {"x": 0, "y": 0, "w": 1280, "h": 1500, "title": "Inicio · Nuevo análisis", "expand": "fill"},
+    "Progreso.dc.html": {"x": 1360, "y": 0, "w": 1280, "h": 1000, "title": "Progreso del análisis", "expand": "fill"},
+    "Dashboard.dc.html": {"x": 2720, "y": 0, "w": 1280, "h": 1560, "title": "Dashboard del partido", "expand": "fill", "is_interactive": true},
+    "Movil-Inicio.dc.html": {"x": 0, "y": 1960, "w": 390, "h": 2200, "title": "Móvil · Inicio", "radius": 28},
+    "Movil-Progreso.dc.html": {"x": 470, "y": 1960, "w": 390, "h": 1240, "title": "Móvil · Progreso", "radius": 28},
+    "Movil-Dashboard.dc.html": {"x": 940, "y": 1960, "w": 390, "h": 2360, "title": "Móvil · Dashboard", "radius": 28}
+  },
+  "order": ["Main.dc.html", "Progreso.dc.html", "Dashboard.dc.html", "Movil-Inicio.dc.html", "Movil-Progreso.dc.html", "Movil-Dashboard.dc.html"],
+  "notes": {
+    "tdesk": {"x": 0, "y": -260, "text": "Escritorio · Inicio → Progreso → Dashboard", "kind": "title1", "maxW": 4000},
+    "tmob": {"x": 0, "y": 1700, "text": "Móvil · 390 px", "kind": "title1", "maxW": 1330}
+  },
+  "designSystems": []
+}

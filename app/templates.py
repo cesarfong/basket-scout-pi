@@ -1,290 +1,1010 @@
-"""HTML templates for the FastAPI web dashboard and HTML5 video player."""
+"""HTML templates for the FastAPI web dashboard and HTML5 video player.
+
+Layout and styles follow the wireframes in ``docs/wireframes/``. Only data that the
+backend actually produces is shown (see ``docs/wireframes/VALIDACION.md``).
+"""
 
 from __future__ import annotations
 
 import html
 import json
+from datetime import datetime
+from typing import Any
 
-from app.models import JobStage, JobState
+from app.models import JobStage, JobState, default_sample_player
+
+# --------------------------------------------------------------------------- shared
+
+_FONTS = (
+    '<link rel="preconnect" href="https://fonts.googleapis.com">'
+    '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?'
+    "family=Barlow+Condensed:wght@600;700&amp;family=Inter:wght@400;500;600;700&amp;display=swap\">"
+)
+
+_BASE_CSS = """
+:root { color-scheme: dark; --bg:#0b1120; --head:#0d1527; --card:#111a2e; --inner:#0f172a;
+  --border:#1e293b; --line:#334155; --text:#f1f5f9; --soft:#cbd5e1; --muted:#94a3b8;
+  --accent:#38bdf8; --gold:#ffd23c; --ok:#34d399; --err:#f87171; --sel:#13203a; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font: 14px/1.45 Inter, system-ui, -apple-system, sans-serif; }
+a { color:var(--accent); } a:hover { color:#7dd3fc; }
+button, input { font: inherit; }
+code { color:var(--gold); font-size:12px; }
+.display { font-family:'Barlow Condensed', sans-serif; font-weight:700; letter-spacing:.3px; }
+.muted { color:var(--muted); } .soft { color:var(--soft); } .small { font-size:12px; }
+.sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
+.hidden { display:none !important; }
+
+.topbar { border-bottom:1px solid var(--border); background:var(--head); }
+.topbar-in { max-width:1240px; margin:0 auto; padding:12px 24px; display:flex; flex-wrap:wrap; align-items:center; gap:12px 16px; }
+.brand { display:flex; align-items:center; gap:10px; text-decoration:none; color:var(--text); font-size:24px; }
+.brand:hover { color:var(--text); }
+.nav { display:flex; gap:4px; flex-grow:1; }
+.nav a { padding:8px 12px; border-radius:8px; color:var(--soft); text-decoration:none; }
+.nav a.on { background:var(--border); color:var(--text); font-weight:600; }
+.mcp { display:flex; align-items:center; gap:8px; background:var(--inner); border:1px solid var(--border); border-radius:999px; padding:4px 4px 4px 12px; max-width:100%; }
+.mcp code { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.dot { width:8px; height:8px; border-radius:999px; flex-shrink:0; display:inline-block; }
+
+.wrap { max-width:1240px; margin:0 auto; padding:24px 24px 64px; }
+.row { display:flex; flex-wrap:wrap; gap:20px; align-items:flex-start; }
+.main-col { flex:999 1 580px; min-width:0; }
+.side-col { flex:1 1 340px; min-width:0; }
+.panel { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:20px; }
+.panel h2 { margin:0; font-size:17px; }
+.stack { display:flex; flex-direction:column; gap:12px; }
+h1.display { margin:0; font-size:40px; line-height:1.1; }
+
+.btn { display:inline-flex; align-items:center; justify-content:center; gap:8px; border:1px solid var(--line); background:var(--border);
+  color:var(--text); border-radius:10px; padding:10px 14px; text-decoration:none; font-size:13px; cursor:pointer; min-height:40px; }
+.btn:hover { color:var(--text); border-color:var(--muted); }
+.btn-primary { background:var(--accent); border-color:var(--accent); color:#0b1120; font-weight:700; }
+.btn-primary:hover { color:#0b1120; filter:brightness(1.08); }
+.btn-ghost { background:transparent; }
+.btn-link { background:transparent; border:none; color:var(--accent); font-weight:600; padding:6px 0; min-height:0; }
+.btn-dashed { width:100%; background:transparent; border:1px dashed var(--line); color:var(--accent); font-weight:600; border-radius:12px; padding:12px; }
+.btn-icon { width:40px; padding:0; }
+
+.badge { font-size:11px; font-weight:700; padding:3px 9px; border-radius:999px; white-space:nowrap; }
+.b-run { background:rgba(56,189,248,.14); color:var(--accent); }
+.b-ok { background:rgba(16,185,129,.14); color:var(--ok); }
+.b-err { background:rgba(248,113,113,.14); color:var(--err); }
+.b-queue { background:rgba(148,163,184,.14); color:var(--muted); }
+.bar { height:8px; background:var(--inner); border-radius:999px; overflow:hidden; }
+.bar > div { height:100%; background:var(--accent); border-radius:999px; }
+
+label.field { display:flex; flex-direction:column; gap:6px; font-size:13px; color:var(--soft); }
+input[type=text], input[type=search] { width:100%; min-width:0; background:var(--inner); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:10px 12px; font-size:14px; }
+input::placeholder { color:#7c8ba1; }
+input:focus-visible, button:focus-visible, a:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+
+@media (max-width: 640px) {
+  .topbar-in { padding:10px 16px; }
+  .wrap { padding:18px 16px 110px; }
+  h1.display { font-size:32px; }
+  .mcp code { max-width:150px; }
+  input[type=text], input[type=search] { font-size:16px; padding:12px; }
+}
+"""
+
+_BALL_SVG = (
+    '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#ffd23c" '
+    'stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle>'
+    '<path d="M2 12h20M12 2v20M5 5c3 3 3 11 0 14M19 5c-3 3-3 11 0 14"></path></svg>'
+)
+_ICON_DOWNLOAD = (
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+    'stroke-width="2.2" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path></svg>'
+)
+_ICON_LINK = (
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+    'aria-hidden="true"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1M14 10a5 5 0 0 0-7 0l-3 3'
+    'a5 5 0 0 0 7 7l1-1"></path></svg>'
+)
+_ICON_CHECK = (
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" '
+    'aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg>'
+)
+
+# Shared JS helpers: HTML-escaping for any text coming from users or the LLM.
+_JS_HELPERS = r"""
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => (
+  {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+function relTime(iso) {
+  const d = new Date(iso);
+  if (isNaN(d)) return "";
+  const mins = Math.round((Date.now() - d.getTime()) / 60000);
+  if (mins < 1) return "recién";
+  if (mins < 60) return "hace " + mins + " min";
+  if (mins < 60 * 24) return "hace " + Math.round(mins / 60) + " h";
+  if (mins < 60 * 48) return "ayer";
+  return d.toLocaleDateString("es", {day: "numeric", month: "short", year: "numeric"});
+}
+document.querySelectorAll("time[data-rel]").forEach((el) => {
+  const t = relTime(el.getAttribute("datetime"));
+  if (t) el.textContent = t;
+});
+async function copyText(text, btn) {
+  try {
+    await navigator.clipboard.writeText(text);
+    const old = btn.textContent;
+    btn.textContent = "Copiado";
+    setTimeout(() => { btn.textContent = old; }, 1500);
+  } catch (e) { window.prompt("Copia este texto:", text); }
+}
+"""
+
+
+def _e(value: Any) -> str:
+    return html.escape(str(value), quote=True)
+
+
+def _script_json(data: Any) -> str:
+    """Serialize data for an inline <script> without allowing tag breakouts."""
+    return (
+        json.dumps(data, ensure_ascii=False)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
+
+
+def _fmt_date(iso: str) -> str:
+    try:
+        return datetime.fromisoformat(iso).strftime("%d/%m/%Y %H:%M UTC")
+    except ValueError:
+        return iso
+
+
+def _page(title: str, body: str, *, nav: str, script: str = "", head_extra: str = "", mcp_url: str = "") -> str:
+    mcp_html = ""
+    if mcp_url:
+        mcp_html = (
+            '<div class="mcp"><span class="dot" style="background:#10b981" aria-hidden="true"></span>'
+            '<span class="small muted">MCP</span>'
+            f"<code>{_e(mcp_url)}</code>"
+            f'<button type="button" class="btn btn-ghost small" style="min-height:30px;padding:4px 10px;border-radius:999px" '
+            f'data-copy="{_e(mcp_url)}" aria-label="Copiar endpoint MCP">Copiar</button></div>'
+        )
+    nav_new = ' class="on"' if nav == "new" else ""
+    nav_games = ' class="on"' if nav == "games" else ""
+    return f"""<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{_e(title)}</title>
+  {_FONTS}
+  <style>{_BASE_CSS}</style>
+  {head_extra}
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-in">
+      <a class="brand display" href="/">{_BALL_SVG}<span>BASKET SCOUT</span></a>
+      <nav class="nav" aria-label="Principal">
+        <a href="/"{nav_new}>Nuevo análisis</a>
+        <a href="/#partidos"{nav_games}>Partidos</a>
+      </nav>
+      {mcp_html}
+    </div>
+  </header>
+  {body}
+  <script>
+{_JS_HELPERS}
+document.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", () => copyText(b.dataset.copy, b)));
+{script}
+  </script>
+</body>
+</html>"""
+
+
+# --------------------------------------------------------------------------- home
+
+_HOME_CSS = """
+<style>
+.step-head { display:flex; align-items:center; gap:10px; margin-bottom:14px; }
+.step-num { width:26px; height:26px; border-radius:999px; background:var(--accent); color:#0b1120; font-weight:700;
+  display:flex; align-items:center; justify-content:center; font-size:13px; flex-shrink:0; }
+.grid3 { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:12px; }
+.grid4 { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:10px; }
+.span2 { grid-column:span 2; }
+.preview { display:flex; align-items:center; gap:12px; margin-top:10px; padding:10px 12px; background:var(--inner); border:1px dashed var(--line); border-radius:10px; }
+.preview img { width:96px; height:54px; object-fit:cover; border-radius:6px; background:var(--border); }
+.player-card { display:flex; align-items:center; gap:14px; background:var(--inner); border:1px solid var(--border); border-radius:12px; padding:12px 14px; }
+.jersey { width:46px; height:46px; border-radius:10px; border:2px solid; display:flex; align-items:center; justify-content:center; font-size:22px; flex-shrink:0; }
+.chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:4px; }
+.chip { font-size:11px; padding:3px 8px; border-radius:999px; background:var(--border); color:var(--soft); }
+.editor { background:var(--inner); border:1px solid var(--accent); border-radius:12px; padding:14px; }
+.editor input[type=text] { background:var(--card); }
+.editor label.field { font-size:12px; }
+.swatches { display:flex; gap:8px; }
+.swatch { width:32px; height:32px; border-radius:8px; border:2px solid var(--inner); cursor:pointer; padding:0; }
+.swatch[aria-checked=true] { border-color:var(--text); box-shadow:0 0 0 2px var(--inner) inset; }
+.swatch:disabled { opacity:.3; cursor:not-allowed; }
+.seg { display:inline-flex; background:var(--inner); border:1px solid var(--border); border-radius:10px; padding:4px; gap:4px; }
+.seg button { border:none; background:transparent; color:var(--soft); border-radius:7px; padding:8px 14px; font-size:13px; cursor:pointer; }
+.seg button[aria-checked=true] { background:var(--border); color:var(--text); font-weight:600; }
+.period-row { display:grid; grid-template-columns:90px minmax(0,1fr) minmax(0,1fr) 40px; gap:10px; align-items:center; }
+.submit-bar { display:flex; flex-wrap:wrap; align-items:center; gap:14px; }
+.form-error { color:#fca5a5; background:rgba(248,113,113,.1); border:1px solid rgba(248,113,113,.35); border-radius:10px; padding:10px 12px; }
+.job-card { display:flex; flex-direction:column; gap:8px; text-decoration:none; color:var(--text); background:var(--inner); border:1px solid var(--border); border-radius:12px; padding:14px; }
+.job-card:hover { color:var(--text); border-color:var(--accent); }
+.job-card.running { border-color:var(--accent); }
+.job-top { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+@media (max-width: 640px) {
+  .grid3, .grid4 { grid-template-columns:repeat(2, minmax(0,1fr)); }
+  .grid3 .span2 { grid-column:span 2; }
+  .period-row { grid-template-columns:64px minmax(0,1fr) minmax(0,1fr) 40px; gap:6px; }
+  .player-card { flex-wrap:wrap; }
+  .seg { display:flex; } .seg button { flex:1 1 0; }
+  .swatch { width:44px; height:44px; }
+  .submit-bar .btn-primary { width:100%; padding:15px; font-size:16px; }
+}
+</style>
+"""
+
+_HOME_JS = r"""
+const DATA = __DATA__;
+const COLORS = [["#FFD23C", "Amarillo"], ["#38BDF8", "Celeste"], ["#34D399", "Verde"], ["#FB923C", "Naranja"], ["#F472B6", "Rosa"]];
+const PLAYER_FIELDS = ["name", "number", "team", "position", "uniform", "shoes", "socks", "arrow_color"];
+let players = [Object.assign({}, DATA.defaultPlayer)];
+let editing = null;          // null = closed, -1 = new player, n = editing players[n]
+let editColor = null;
+let periodMode = "full";
+let periods = [{label: "P1", start: "", end: ""}];
+
+const $ = (id) => document.getElementById(id);
+
+function usedColors(exceptIdx) {
+  return players.filter((_, i) => i !== exceptIdx).map((p) => String(p.arrow_color).toUpperCase());
+}
+
+function renderPlayers() {
+  $("playerCount").textContent = players.length + (players.length === 1 ? " jugador" : " jugadores");
+  $("playerList").innerHTML = players.map((p, i) => `
+    <div class="player-card">
+      <div class="jersey display" style="border-color:${esc(p.arrow_color)};color:${esc(p.arrow_color)}">#${esc(p.number)}</div>
+      <div style="flex-grow:1;min-width:0">
+        <div style="font-weight:600">${esc(p.name)} <span class="muted" style="font-weight:400">· ${esc(p.position)} · ${esc(p.team)}</span></div>
+        <div class="chips">
+          ${[p.uniform, p.shoes, p.socks].filter(Boolean).map((t) => `<span class="chip">${esc(t)}</span>`).join("")}
+        </div>
+      </div>
+      <button type="button" class="btn btn-ghost" data-act="edit" data-idx="${i}">Editar</button>
+      <button type="button" class="btn btn-ghost btn-icon" data-act="remove" data-idx="${i}" aria-label="Quitar a ${esc(p.name)}"
+        ${players.length === 1 ? "disabled" : ""}>×</button>
+    </div>`).join("");
+
+  const ed = $("playerEditor");
+  ed.classList.toggle("hidden", editing === null);
+  $("addPlayer").classList.toggle("hidden", editing !== null);
+  if (editing === null) return;
+  const p = editing === -1 ? {name: "", number: "", team: players[0] ? players[0].team : "", position: "", uniform: "", shoes: "", socks: ""} : players[editing];
+  $("editorTitle").textContent = editing === -1 ? "Nuevo jugador" : "Editar #" + p.number;
+  for (const f of ["name", "number", "team", "position", "uniform", "shoes", "socks"]) $("f_" + f).value = p[f] || "";
+  const used = usedColors(editing);
+  if (!editColor) editColor = (COLORS.find(([c]) => !used.includes(c)) || COLORS[0])[0];
+  $("swatches").innerHTML = COLORS.map(([c, n]) => {
+    const taken = used.includes(c);
+    return `<button type="button" class="swatch" role="radio" data-color="${c}" style="background:${c}"
+      aria-checked="${c === editColor}" aria-label="${n}${taken ? " (en uso)" : ""}" ${taken ? "disabled" : ""}></button>`;
+  }).join("");
+  $("editorError").classList.add("hidden");
+}
+
+function openEditor(idx) {
+  editing = idx;
+  editColor = idx >= 0 ? String(players[idx].arrow_color).toUpperCase() : null;
+  renderPlayers();
+  $("f_name").focus();
+}
+
+function saveEditor() {
+  const p = {};
+  for (const f of ["name", "number", "team", "position", "uniform", "shoes", "socks"]) p[f] = $("f_" + f).value.trim();
+  p.number = p.number.replace(/^#/, "");
+  p.arrow_color = editColor;
+  let err = "";
+  if (!p.name || !p.number) err = "Nombre y dorsal son obligatorios.";
+  else if (players.some((o, i) => i !== editing && o.number === p.number)) err = "Ya hay un jugador con el dorsal #" + p.number + ".";
+  if (err) { $("editorError").textContent = err; $("editorError").classList.remove("hidden"); return; }
+  const base = editing >= 0 ? players[editing] : DATA.defaultPlayer;
+  for (const f of ["team", "position", "uniform", "shoes", "socks"]) if (!p[f]) p[f] = base[f];
+  if (editing === -1) players.push(p); else players[editing] = p;
+  editing = null; editColor = null;
+  renderPlayers();
+}
+
+$("playerList").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-act]");
+  if (!b) return;
+  const i = Number(b.dataset.idx);
+  if (b.dataset.act === "edit") openEditor(i);
+  if (b.dataset.act === "remove" && players.length > 1) { players.splice(i, 1); editing = null; renderPlayers(); }
+});
+$("swatches").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-color]");
+  if (!b || b.disabled) return;
+  editColor = b.dataset.color;
+  document.querySelectorAll("#swatches .swatch").forEach((s) => s.setAttribute("aria-checked", String(s === b)));
+});
+$("addPlayer").addEventListener("click", () => openEditor(-1));
+$("saveEditor").addEventListener("click", saveEditor);
+$("cancelEditor").addEventListener("click", () => { editing = null; editColor = null; renderPlayers(); });
+
+// ---- periods
+function parseTime(s) {
+  s = String(s).trim();
+  if (!s) return NaN;
+  if (/^\d+$/.test(s)) return Number(s);
+  const parts = s.split(":").map(Number);
+  if (parts.some((n) => isNaN(n) || n < 0) || parts.length > 3) return NaN;
+  return parts.reduce((acc, n) => acc * 60 + n, 0);
+}
+function renderPeriods() {
+  document.querySelectorAll("#periodMode button").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.mode === periodMode)));
+  $("periodRows").classList.toggle("hidden", periodMode === "full");
+  $("periodList").innerHTML = periods.map((p, i) => `
+    <div class="period-row">
+      <input type="text" aria-label="Nombre del período ${i + 1}" placeholder="P${i + 1}" value="${esc(p.label)}" data-pi="${i}" data-pf="label">
+      <input type="text" aria-label="Empieza (mm:ss)" placeholder="10:09" value="${esc(p.start)}" data-pi="${i}" data-pf="start" inputmode="numeric">
+      <input type="text" aria-label="Termina (mm:ss)" placeholder="18:26" value="${esc(p.end)}" data-pi="${i}" data-pf="end" inputmode="numeric">
+      <button type="button" class="btn btn-ghost btn-icon" data-premove="${i}" aria-label="Quitar período ${i + 1}" ${periods.length === 1 ? "disabled" : ""}>×</button>
+    </div>`).join("");
+}
+$("periodMode").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-mode]");
+  if (b) { periodMode = b.dataset.mode; renderPeriods(); }
+});
+$("periodList").addEventListener("input", (e) => {
+  const t = e.target;
+  if (t.dataset.pi !== undefined) periods[Number(t.dataset.pi)][t.dataset.pf] = t.value;
+});
+$("periodList").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-premove]");
+  if (b && periods.length > 1) { periods.splice(Number(b.dataset.premove), 1); renderPeriods(); }
+});
+$("addPeriod").addEventListener("click", () => {
+  periods.push({label: "P" + (periods.length + 1), start: "", end: ""});
+  renderPeriods();
+});
+
+// ---- source preview
+const YT_RE = /(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([A-Za-z0-9_-]{11})/;
+function updatePreview() {
+  const m = $("source").value.match(YT_RE);
+  $("preview").classList.toggle("hidden", !m);
+  if (m) {
+    $("previewImg").src = "https://i.ytimg.com/vi/" + m[1] + "/hqdefault.jpg";
+    $("previewId").textContent = "ID " + m[1];
+  }
+}
+$("source").addEventListener("input", updatePreview);
+$("pasteSource").addEventListener("click", async () => {
+  try { $("source").value = (await navigator.clipboard.readText()).trim(); updatePreview(); } catch (e) { $("source").focus(); }
+});
+
+// ---- submit
+function showError(msg) { $("formError").textContent = msg; $("formError").classList.remove("hidden"); }
+async function postGame(payload, btn) {
+  btn.disabled = true;
+  try {
+    const res = await fetch("/api/games", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)});
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.job_id) { window.location.href = "/games/" + data.job_id; return; }
+    showError("No se pudo iniciar el análisis. Revisa los datos e inténtalo de nuevo.");
+  } catch (e) {
+    showError("No hay conexión con el servidor de Basket Scout.");
+  }
+  btn.disabled = false;
+}
+$("newGameForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  $("formError").classList.add("hidden");
+  const source = $("source").value.trim();
+  if (!source) return showError("Pega el link de YouTube o la ruta del MP4.");
+  if (editing !== null) return showError("Guarda o cancela el jugador que estás editando.");
+  let outPeriods = [];
+  if (periodMode === "some") {
+    for (const p of periods) {
+      const s = parseTime(p.start), en = parseTime(p.end);
+      if (!p.label.trim() || isNaN(s) || isNaN(en)) return showError("Completa nombre, inicio y fin de cada período (mm:ss).");
+      if (en <= s) return showError("En " + p.label + " el fin debe ser posterior al inicio.");
+      outPeriods.push({label: p.label.trim().toUpperCase(), start_sec: s, end_sec: en});
+    }
+  }
+  const payload = {
+    source,
+    title: $("title").value.trim() || "Partido de Basketball",
+    team_name_on_scoreboard: $("scoreboard").value.trim().toUpperCase() || "NORTE",
+    players: players.map((p) => Object.fromEntries(PLAYER_FIELDS.map((f) => [f, p[f]]))),
+    periods: outPeriods,
+  };
+  postGame(payload, $("submitBtn"));
+});
+
+// ---- history
+document.querySelectorAll("[data-retry]").forEach((b) => b.addEventListener("click", (e) => {
+  e.preventDefault();
+  const req = DATA.retry[b.dataset.retry];
+  if (req) postGame(req, b);
+}));
+$("jobSearch") && $("jobSearch").addEventListener("input", (e) => {
+  const q = e.target.value.trim().toLowerCase();
+  document.querySelectorAll(".job-card").forEach((c) => c.classList.toggle("hidden", q && !c.dataset.search.includes(q)));
+});
+
+renderPlayers();
+renderPeriods();
+"""
+
+_RUNNING_STAGES = {JobStage.DOWNLOADING, JobStage.STORYBOARDS, JobStage.AUDITING, JobStage.RENDERING}
+
+_STAGE_LABELS = {
+    JobStage.QUEUED: "EN COLA",
+    JobStage.DOWNLOADING: "DESCARGANDO",
+    JobStage.STORYBOARDS: "STORYBOARDS",
+    JobStage.AUDITING: "AUDITANDO",
+    JobStage.RENDERING: "RENDERIZANDO",
+    JobStage.COMPLETED: "LISTO",
+    JobStage.FAILED: "ERROR",
+}
+
+
+def _job_card(job: JobState, queue_pos: int | None) -> str:
+    players_text = ", ".join(f"#{p.number} {p.name}" for p in job.request.players)
+    team = job.request.team_name_on_scoreboard
+    search = f"{job.title} {team} {players_text}".lower()
+    when = f'<time data-rel datetime="{_e(job.created_at)}">{_e(_fmt_date(job.created_at))}</time>'
+    meta = f'<span class="small muted">{_e(team)} · {_e(players_text)} · {when}</span>'
+    href = f"/games/{_e(job.job_id)}"
+    label = _STAGE_LABELS.get(job.stage, job.stage.value.upper())
+
+    if job.stage == JobStage.COMPLETED:
+        n_plays = len(job.summary.plays) if job.summary else 0
+        extra = f'<span class="small soft">{n_plays} {"jugada" if n_plays == 1 else "jugadas"} verificadas'
+        if job.summary and job.summary.master_video_filename:
+            extra += " · resumen MP4 listo"
+        extra += "</span>"
+        return (
+            f'<a class="job-card" href="{href}" data-search="{_e(search)}"><div class="job-top"><strong>{_e(job.title)}</strong>'
+            f'<span class="badge b-ok">{label}</span></div>{extra}{meta}</a>'
+        )
+    if job.stage == JobStage.FAILED:
+        err = job.error or job.message
+        return (
+            f'<div class="job-card" data-search="{_e(search)}"><div class="job-top">'
+            f'<a href="{href}" style="color:var(--text);font-weight:700;text-decoration:none">{_e(job.title)}</a>'
+            f'<span class="badge b-err">{label}</span></div>'
+            f'<span class="small" style="color:#fca5a5">{_e(err)}</span>{meta}'
+            f'<button type="button" class="btn-link small" style="align-self:flex-start;cursor:pointer" '
+            f'data-retry="{_e(job.job_id)}">Reintentar</button></div>'
+        )
+    if job.stage == JobStage.QUEUED:
+        pos = f"Posición {queue_pos} en la cola" if queue_pos else "En cola"
+        return (
+            f'<a class="job-card" href="{href}" data-search="{_e(search)}"><div class="job-top"><strong>{_e(job.title)}</strong>'
+            f'<span class="badge b-queue">{label}</span></div><span class="small muted">{_e(pos)}</span>{meta}</a>'
+        )
+    return (
+        f'<a class="job-card running" href="{href}" data-search="{_e(search)}"><div class="job-top"><strong>{_e(job.title)}</strong>'
+        f'<span class="badge b-run">{label} · {job.progress_pct}%</span></div>'
+        f'<div class="bar" style="height:6px"><div style="width:{job.progress_pct}%"></div></div>'
+        f'<span class="small soft">{_e(job.message)}</span>{meta}</a>'
+    )
 
 
 def render_home_page(jobs: list[JobState], public_base_url: str) -> str:
-    """Render the home page with job submission form and live job list."""
-    rows = []
-    for j in jobs:
-        badge_color = {
-            JobStage.COMPLETED: "#10b981",
-            JobStage.FAILED: "#ef4444",
-            JobStage.QUEUED: "#94a3b8",
-        }.get(j.stage, "#38bdf8")
-        players_text = ", ".join(
-            f"#{p.number} {p.name}" for p in j.request.players
-        )
-        team_label = html.escape(j.request.team_name_on_scoreboard)
-        rows.append(
-            f"""
-            <a href="/games/{html.escape(j.job_id)}" class="job-card">
-              <div class="job-top">
-                <strong>{html.escape(j.title)}</strong>
-                <span class="badge" style="background:{badge_color}22;color:{badge_color};border:1px solid {badge_color}55;">
-                  {html.escape(j.stage.value.upper())} · {j.progress_pct}%
-                </span>
-              </div>
-              <div class="job-players">🏀 Club: <strong>{team_label}</strong> · Jugadores: <strong>{html.escape(players_text)}</strong></div>
-              <div class="job-msg">{html.escape(j.message)}</div>
-              <div class="job-meta">ID: {html.escape(j.job_id)} · {html.escape(j.source[:75])}</div>
-            </a>
-            """
-        )
+    """Render the home page with the step-by-step game form and the job history."""
+    queued = sorted((j for j in jobs if j.stage == JobStage.QUEUED), key=lambda j: j.created_at)
+    queue_pos = {j.job_id: i for i, j in enumerate(queued, start=1)}
+    cards = "\n".join(_job_card(j, queue_pos.get(j.job_id)) for j in jobs)
+    if not cards:
+        cards = '<p class="muted" style="margin:0">Aún no hay partidos. Envía el primero aquí o desde Claude con <code>analyze_game</code>.</p>'
+    search_html = (
+        '<label class="sr-only" for="jobSearch">Buscar partido</label>'
+        '<input id="jobSearch" type="search" placeholder="Buscar por título, club o jugador">'
+        if len(jobs) > 3
+        else ""
+    )
 
-    jobs_html = "\n".join(rows) if rows else '<p class="muted">Aún no hay partidos analizados. Envía el primero arriba o desde tu LLM por MCP.</p>'
+    data = {
+        "defaultPlayer": default_sample_player().model_dump(),
+        "retry": {j.job_id: j.request.model_dump() for j in jobs if j.stage == JobStage.FAILED},
+    }
 
-    return f"""<!DOCTYPE html>
-<html lang="es">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Basket Scout — Panel Multi-Jugador</title>
-  <style>
-    :root {{ color-scheme: dark; --bg:#0b1120; --card:#111a2e; --border:#1e293b; --text:#f1f5f9; --muted:#94a3b8; --accent:#38bdf8; --gold:#ffd23c; }}
-    * {{ box-sizing: border-box; }}
-    body {{ margin:0; font-family: system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); }}
-    .wrap {{ max-width: 980px; margin: 0 auto; padding: 24px 16px 48px; }}
-    h1 {{ margin:0 0 6px; font-size: 26px; }}
-    .sub {{ color: var(--muted); margin-bottom: 20px; font-size: 14px; }}
-    .panel {{ background:var(--card); border:1px solid var(--border); border-radius:14px; padding:18px; margin-bottom:20px; }}
-    label {{ display:block; font-size:13px; color:var(--muted); margin:10px 0 4px; }}
-    input, textarea {{ width:100%; background:#0f172a; color:var(--text); border:1px solid #334155; border-radius:8px; padding:10px 12px; font-size:14px; }}
-    button {{ margin-top:14px; background:var(--accent); color:#0b1120; font-weight:700; border:none; border-radius:8px; padding:10px 18px; cursor:pointer; font-size:14px; }}
-    button:hover {{ filter: brightness(1.08); }}
-    .job-card {{ display:block; text-decoration:none; color:inherit; background:#0f172a; border:1px solid var(--border); border-radius:10px; padding:14px; margin-top:10px; }}
-    .job-card:hover {{ border-color: var(--accent); }}
-    .job-top {{ display:flex; justify-content:space-between; align-items:center; gap:12px; }}
-    .badge {{ font-size:11px; font-weight:700; padding:3px 9px; border-radius:999px; }}
-    .job-msg {{ font-size:13px; color:#cbd5e1; margin-top:6px; }}
-    .job-players {{ font-size:13px; color:var(--accent); margin-top:6px; }}
-    .job-meta {{ font-size:12px; color:var(--muted); margin-top:4px; }}
-    .muted {{ color: var(--muted); font-size: 14px; }}
-    code {{ background:#0f172a; padding:2px 6px; border-radius:5px; color:var(--gold); }}
-  </style>
-</head>
-<body>
-  <div class="wrap">
-    <h1>🏀 Basket Scout</h1>
-    <div class="sub">Servidor agnóstico (Windows / Raspberry Pi 5) · MCP endpoint: <code>{html.escape(public_base_url)}/mcp</code></div>
-
-    <div class="panel">
-      <h2 style="margin:0 0 8px;font-size:18px;">Nuevo análisis de partido</h2>
-      <form id="newGameForm">
-        <label>URL de YouTube o ruta local del MP4</label>
-        <input name="source" required placeholder="https://www.youtube.com/watch?v=..." />
-        <label>Título del partido</label>
-        <input name="title" value="Club Atlético Norte — Análisis" />
-        <label>Sigla/Nombre del club en el marcador</label>
-        <input name="team_name_on_scoreboard" value="NORTE" />
-        <label>Jugadores (JSON)</label>
-        <textarea name="players" rows="3">[{{"name":"Jugador Demo","number":"10","team":"Club Atlético Norte","position":"Alero","shoes":"Zapatillas blancas de básquet","arrow_color":"#FFD23C"}}]</textarea>
-        <label>Períodos opcionales (JSON `[{{"label":"P2","start_sec":609,"end_sec":1106}}]` o vacío para todo)</label>
-        <input name="periods" placeholder="[]" value="[]" />
-        <button type="submit">Iniciar análisis</button>
-      </form>
-    </div>
-
-    <div class="panel">
-      <h2 style="margin:0 0 8px;font-size:18px;">Partidos y ejecuciones</h2>
-      {jobs_html}
-    </div>
+    body = f"""
+<main class="wrap">
+  <div style="margin-bottom:22px">
+    <h1 class="display">Analizar un partido</h1>
+    <p class="muted" style="margin:6px 0 0;font-size:15px">Pega el link del partido, elige a quién seguir y recibe los clips anotados listos para WhatsApp.</p>
   </div>
-  <script>
-    document.getElementById("newGameForm").addEventListener("submit", async (e) => {{
-      e.preventDefault();
-      const fd = new FormData(e.target);
-      const payload = {{
-        source: fd.get("source"),
-        title: fd.get("title"),
-        team_name_on_scoreboard: fd.get("team_name_on_scoreboard") || "NORTE",
-        players: JSON.parse(fd.get("players") || "[]"),
-        periods: JSON.parse(fd.get("periods") || "[]")
-      }};
-      const res = await fetch("/api/games", {{
-        method: "POST",
-        headers: {{ "Content-Type": "application/json" }},
-        body: JSON.stringify(payload)
-      }});
-      const data = await res.json();
-      if (data.job_id) window.location.href = "/games/" + data.job_id;
-    }});
-  </script>
-</body>
-</html>"""
+  <div class="row">
+    <form id="newGameForm" class="main-col stack" novalidate>
+      <section class="panel">
+        <div class="step-head"><span class="step-num">1</span><h2>Video del partido</h2></div>
+        <label class="field" for="source">Link de YouTube o ruta del MP4</label>
+        <div style="display:flex;gap:8px;margin-top:6px">
+          <input id="source" name="source" type="text" required placeholder="https://www.youtube.com/watch?v=…" autocomplete="off">
+          <button type="button" id="pasteSource" class="btn">Pegar</button>
+        </div>
+        <div id="preview" class="preview hidden">
+          <img id="previewImg" alt="" src="data:," width="96" height="54" onerror="this.style.visibility='hidden'" onload="this.style.visibility='visible'">
+          <div style="display:flex;flex-direction:column;gap:2px"><span style="font-weight:600">Video de YouTube</span><span id="previewId" class="small muted"></span></div>
+        </div>
+        <div class="grid3" style="margin-top:14px">
+          <label class="field span2">Título del partido<input id="title" type="text" placeholder="Club Atlético Norte vs. Sur — Fecha 3"></label>
+          <label class="field">Sigla en el marcador<input id="scoreboard" type="text" placeholder="NORTE" style="text-transform:uppercase"></label>
+        </div>
+        <p class="small muted" style="margin:8px 0 0">La sigla se usa para detectar cada subida real del marcador de tu club.</p>
+      </section>
+
+      <section class="panel">
+        <div class="step-head"><span class="step-num">2</span><h2 style="flex-grow:1">Jugadores a seguir</h2><span id="playerCount" class="small muted"></span></div>
+        <div class="stack" style="gap:10px">
+          <div id="playerList" class="stack" style="gap:10px"></div>
+          <div id="playerEditor" class="editor hidden">
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;margin-bottom:12px">
+              <span id="editorTitle" style="font-weight:600">Nuevo jugador</span>
+              <span class="small muted">Zapatillas y medias ayudan a reconocerlo en cámara abierta</span>
+            </div>
+            <div class="grid4">
+              <label class="field span2">Nombre<input id="f_name" type="text" placeholder="Nombre del jugador"></label>
+              <label class="field">Dorsal<input id="f_number" type="text" placeholder="7" inputmode="numeric"></label>
+              <label class="field">Posición<input id="f_position" type="text" placeholder="Base"></label>
+              <label class="field span2">Equipo<input id="f_team" type="text" placeholder="Club Atlético Norte"></label>
+              <label class="field span2">Camiseta<input id="f_uniform" type="text" placeholder="Camiseta azul con números blancos"></label>
+              <label class="field span2">Zapatillas<input id="f_shoes" type="text" placeholder="Zapatillas negras"></label>
+              <label class="field span2">Medias<input id="f_socks" type="text" placeholder="Medias blancas"></label>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:12px">
+              <span class="small soft">Color de flecha</span>
+              <div id="swatches" class="swatches" role="radiogroup" aria-label="Color de flecha"></div>
+              <span style="flex-grow:1"></span>
+              <button type="button" id="cancelEditor" class="btn btn-ghost">Cancelar</button>
+              <button type="button" id="saveEditor" class="btn" style="background:var(--text);color:#0b1120;font-weight:600;border-color:var(--text)">Guardar jugador</button>
+            </div>
+            <p id="editorError" class="form-error small hidden" style="margin:10px 0 0" role="alert"></p>
+          </div>
+          <button type="button" id="addPlayer" class="btn btn-dashed">+ Agregar otro jugador</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="step-head"><span class="step-num">3</span><h2 style="flex-grow:1">Períodos a analizar</h2><span class="small muted">Opcional</span></div>
+        <div id="periodMode" class="seg" role="radiogroup" aria-label="Alcance del análisis">
+          <button type="button" role="radio" data-mode="full">Todo el video</button>
+          <button type="button" role="radio" data-mode="some">Solo algunos períodos</button>
+        </div>
+        <div id="periodRows" class="stack hidden" style="gap:8px;margin-top:14px">
+          <div class="period-row small muted" aria-hidden="true"><span>Período</span><span>Empieza (mm:ss)</span><span>Termina (mm:ss)</span><span></span></div>
+          <div id="periodList" class="stack" style="gap:8px"></div>
+          <button type="button" id="addPeriod" class="btn-link small" style="align-self:flex-start;cursor:pointer">+ Agregar período</button>
+        </div>
+        <p class="small muted" style="margin:10px 0 0">Los equipos cambian de aro en el entretiempo: separar los períodos mejora la precisión.</p>
+      </section>
+
+      <p id="formError" class="form-error hidden" style="margin:0" role="alert"></p>
+      <div class="panel submit-bar" style="padding:16px 20px">
+        <div style="flex-grow:1;display:flex;flex-direction:column;gap:2px">
+          <span style="font-weight:600">Listo para analizar</span>
+          <span class="small muted">Los partidos se procesan de a uno. Puedes cerrar esta página: el análisis sigue.</span>
+        </div>
+        <button type="submit" id="submitBtn" class="btn btn-primary" style="padding:13px 22px;font-size:15px">Iniciar análisis →</button>
+      </div>
+    </form>
+
+    <aside id="partidos" class="panel side-col stack">
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <h2>Partidos</h2><span class="small muted">{len(jobs)} en total</span>
+      </div>
+      {search_html}
+      {cards}
+      <div class="small muted" style="border-top:1px solid var(--border);padding-top:12px">También puedes lanzar análisis desde Claude con la tool <code>analyze_game</code>.</div>
+    </aside>
+  </div>
+</main>"""
+
+    return _page(
+        "Basket Scout — Nuevo análisis",
+        body,
+        nav="new",
+        head_extra=_HOME_CSS,
+        mcp_url=f"{public_base_url}/mcp",
+        script=_HOME_JS.replace("__DATA__", _script_json(data)),
+    )
+
+
+# --------------------------------------------------------------------------- progress
+
+_STEPS = [
+    (JobStage.DOWNLOADING, "Descarga del video", "HLS 720p en paralelo, o recorte del MP4 local"),
+    (JobStage.STORYBOARDS, "Storyboards cada 3 s", "Detección de las subidas del marcador y del aro atacado"),
+    (JobStage.AUDITING, "Auditoría con zoom 2.5×", "Separa puntos directos de asistencias, jugada por jugada"),
+    (JobStage.RENDERING, "Render de clips anotados", "Banner, flecha con dorsal, aro en el piso y resumen MP4"),
+    (JobStage.COMPLETED, "Listo", "El dashboard del partido se abre solo"),
+]
+_STAGE_ORDER = {stage: i for i, (stage, _, _) in enumerate(_STEPS)}
+
+_PROGRESS_CSS = """
+<style>
+.steps { list-style:none; margin:0; padding:0; }
+.steps li { display:flex; gap:14px; }
+.rail { display:flex; flex-direction:column; align-items:center; }
+.node { width:30px; height:30px; border-radius:999px; display:flex; align-items:center; justify-content:center; font-size:12px; font-weight:700; flex-shrink:0; }
+.n-done { background:#10b981; color:#0b1120; }
+.n-now { border:3px solid var(--accent); }
+.n-now::after { content:""; width:10px; height:10px; border-radius:999px; background:var(--accent); }
+.n-fail { background:var(--err); color:#0b1120; }
+.n-todo { border:2px solid var(--line); color:var(--muted); }
+.wire { width:2px; flex-grow:1; min-height:22px; background:var(--line); }
+.wire.done { background:#10b981; }
+.step-txt { padding-bottom:18px; }
+</style>
+"""
+
+
+def _failed_step_index(pct: int) -> int:
+    """Infer the step a failed job was in from the pipeline's progress ranges."""
+    if pct < 28:
+        return 0
+    if pct < 45:
+        return 1
+    if pct < 72:
+        return 2
+    return 3
+
+
+def _render_progress_page(job: JobState) -> str:
+    failed = job.stage == JobStage.FAILED
+    if failed:
+        current = _failed_step_index(job.progress_pct)
+    elif job.stage == JobStage.QUEUED:
+        current = -1
+    else:
+        current = _STAGE_ORDER.get(job.stage, 0)
+
+    items = []
+    for i, (_, label, desc) in enumerate(_STEPS):
+        last = i == len(_STEPS) - 1
+        if i < current or (job.stage == JobStage.COMPLETED):
+            node, title_style = f'<span class="node n-done">{_ICON_CHECK}</span>', ""
+        elif i == current and failed:
+            node, title_style = '<span class="node n-fail" aria-hidden="true">!</span>', "color:var(--err)"
+        elif i == current:
+            node, title_style = '<span class="node n-now" aria-hidden="true"></span>', "color:var(--accent)"
+        else:
+            node, title_style = f'<span class="node n-todo">{i + 1}</span>', "color:var(--soft)"
+        wire = "" if last else f'<span class="wire{" done" if i < current else ""}"></span>'
+        state = " · en curso" if i == current and not failed else (" · falló aquí" if i == current else "")
+        items.append(
+            f'<li><div class="rail">{node}{wire}</div><div class="step-txt">'
+            f'<div style="font-weight:600;{title_style}">{_e(label)}{state}</div>'
+            f'<div class="small muted">{_e(desc)}</div></div></li>'
+        )
+
+    players_text = ", ".join(f"#{p.number} {p.name}" for p in job.request.players)
+    periods_text = ", ".join(p.label for p in job.request.periods) or "todo el video"
+    stage_title = {
+        JobStage.QUEUED: "En cola: empieza cuando termine el análisis actual",
+        JobStage.FAILED: "El análisis se detuvo",
+        JobStage.COMPLETED: "Análisis completado",
+    }.get(job.stage, _STEPS[current][1] if current >= 0 else "")
+    pct_color = "var(--err)" if failed else "var(--gold)"
+
+    error_html = ""
+    if failed:
+        error_html = (
+            f'<div class="form-error" role="alert"><strong>Error:</strong> {_e(job.error or job.message)}</div>'
+            '<div style="display:flex;gap:8px;flex-wrap:wrap">'
+            '<button type="button" id="retryBtn" class="btn btn-primary">Reintentar</button>'
+            '<a class="btn" href="/">Volver al inicio</a></div>'
+        )
+    live = "" if failed or job.stage == JobStage.COMPLETED else (
+        '<span class="small muted" style="display:inline-flex;align-items:center;gap:8px;background:var(--card);'
+        'border:1px solid var(--border);border-radius:999px;padding:6px 12px">'
+        '<span class="dot" style="background:var(--accent)" aria-hidden="true"></span>Se actualiza solo cada 4 s</span>'
+    )
+
+    base = job.request.model_dump()
+    body = f"""
+<main class="wrap">
+  <a href="/" class="small" style="text-decoration:none">← Todos los partidos</a>
+  <div style="display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px;margin:8px 0 22px">
+    <div style="flex-grow:1;min-width:0">
+      <h1 class="display">{_e(job.title)}</h1>
+      <p class="muted" style="margin:4px 0 0">{_e(job.request.team_name_on_scoreboard)} · {_e(players_text)} · {_e(periods_text)} ·
+        iniciado <time data-rel datetime="{_e(job.created_at)}">{_e(_fmt_date(job.created_at))}</time></p>
+    </div>
+    {live}
+  </div>
+  <div class="row">
+    <section class="panel main-col stack" style="gap:20px;padding:24px">
+      <div style="display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 14px">
+        <span class="display" style="font-size:64px;line-height:1;color:{pct_color}">{job.progress_pct}%</span>
+        <div style="display:flex;flex-direction:column;gap:4px;min-width:0">
+          <span style="font-weight:600;font-size:17px">{_e(stage_title)}</span>
+          <span class="soft">{"" if failed else _e(job.message)}</span>
+        </div>
+      </div>
+      <div class="bar" style="height:12px" role="progressbar" aria-label="Avance del análisis" aria-valuenow="{job.progress_pct}" aria-valuemin="0" aria-valuemax="100">
+        <div style="width:{job.progress_pct}%;{"background:var(--err)" if failed else ""}"></div>
+      </div>
+      {error_html}
+      <ol class="steps">{"".join(items)}</ol>
+    </section>
+    <aside class="side-col stack" style="gap:16px">
+      <section class="panel stack" style="gap:8px">
+        <h2 style="font-size:16px">Cómo evitamos errores</h2>
+        <p class="small soft" style="margin:0">Las canastas nunca se adivinan: primero se detecta cada subida real del marcador y luego se verifica con zoom 2.5× sobre el aro atacado quién soltó el balón.</p>
+      </section>
+      <section class="panel small soft" style="background:var(--inner);border-style:dashed">
+        Desde Claude: pregunta por <code>get_job_status</code> con el ID <code>{_e(job.job_id)}</code>.
+      </section>
+    </aside>
+  </div>
+</main>"""
+
+    script = ""
+    if failed:
+        script = (
+            f"const REQ = {_script_json(base)};\n"
+            'document.getElementById("retryBtn").addEventListener("click", async (e) => {\n'
+            "  e.target.disabled = true;\n"
+            '  const res = await fetch("/api/games", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(REQ)});\n'
+            "  const data = await res.json().catch(() => ({}));\n"
+            '  if (data.job_id) window.location.href = "/games/" + data.job_id; else e.target.disabled = false;\n'
+            "});"
+        )
+    elif job.stage != JobStage.COMPLETED:
+        script = "setTimeout(() => location.reload(), 4000);"
+
+    return _page(f"{job.title} — Progreso", body, nav="games", head_extra=_PROGRESS_CSS, script=script)
+
+
+# --------------------------------------------------------------------------- dashboard
+
+_DASH_CSS = """
+<style>
+.pchips { display:flex; flex-wrap:wrap; gap:8px; }
+.pchip { display:inline-flex; align-items:center; gap:8px; border-radius:999px; padding:9px 16px; font-size:14px; font-weight:600;
+  cursor:pointer; background:var(--border); color:var(--text); border:1px solid var(--line); flex-shrink:0; }
+.pchip[aria-pressed=true] { background:var(--accent); color:#0b1120; border-color:var(--accent); }
+.kpis { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:12px; }
+.kpi { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:14px 16px; }
+.kpi .v { font-size:34px; line-height:1.1; color:var(--gold); }
+.kpi .l { font-size:12px; color:var(--muted); margin-top:2px; }
+video { width:100%; aspect-ratio:16/9; border-radius:10px; background:#000; display:block; }
+.tip { background:var(--inner); border:1px solid var(--border); border-radius:10px; padding:12px 14px; display:flex; gap:10px; align-items:flex-start; }
+.cchips { display:flex; flex-wrap:wrap; gap:6px; }
+.cchip { border-radius:999px; padding:6px 11px; font-size:12px; font-weight:600; cursor:pointer; background:transparent; color:var(--soft); border:1px solid var(--line); flex-shrink:0; }
+.cchip[aria-pressed=true] { background:var(--text); color:#0b1120; border-color:var(--text); }
+.plays { display:flex; flex-direction:column; gap:8px; max-height:560px; overflow-y:auto; }
+.play { text-align:left; color:var(--text); cursor:pointer; border-radius:10px; padding:11px 12px; display:flex; flex-direction:column; gap:5px;
+  background:var(--inner); border:1px solid var(--border); width:100%; }
+.play:hover { border-color:var(--muted); }
+.play[aria-current=true] { background:var(--sel); border-color:var(--accent); }
+.pill { font-size:11px; font-weight:700; padding:2px 8px; border-radius:999px; }
+.mobile-dl { display:none; }
+@media (max-width: 640px) {
+  .pchips, .cchips { flex-wrap:nowrap; overflow-x:auto; padding-bottom:4px; }
+  .kpis { grid-template-columns:repeat(3, minmax(0,1fr)); gap:8px; }
+  .kpi { padding:10px; } .kpi .v { font-size:28px; } .kpi .l { font-size:11px; }
+  .plays { max-height:none; }
+  .head-actions .btn-primary { display:none; }
+  .mobile-dl { display:block; position:fixed; left:0; right:0; bottom:0; padding:12px 16px 20px; background:var(--head); border-top:1px solid var(--border); }
+  .mobile-dl .btn { width:100%; padding:15px; font-size:15px; }
+}
+</style>
+"""
+
+_DASH_JS = r"""
+const D = __DATA__;
+const S = D.summary;
+const CAT = {
+  DOBLE: ["rgba(56,189,248,.16)", "#38bdf8"],
+  TRIPLE: ["rgba(255,210,60,.16)", "#ffd23c"],
+  ASISTENCIA: ["rgba(167,139,250,.18)", "#c4b5fd"],
+  REBOTE: ["rgba(52,211,153,.16)", "#34d399"],
+  DEFENSA: ["rgba(251,146,60,.16)", "#fb923c"],
+  MEJORAR: ["rgba(248,113,113,.16)", "#fca5a5"],
+};
+const CAT_FILTERS = [["ALL", "Todas"], ["PTS", "Puntos"], ["ASISTENCIA", "Asistencias"], ["REBOTE", "Rebotes"], ["DEFENSA", "Defensa"], ["MEJORAR", "A mejorar"]];
+const media = (f, dl) => "/media/" + encodeURIComponent(D.jobId) + "/" + encodeURIComponent(f) + (dl ? "?download=1" : "");
+const $ = (id) => document.getElementById(id);
+let selPlayer = "ALL", selCat = "ALL", currentId = null;
+
+function catOk(p) {
+  if (selCat === "ALL") return true;
+  if (selCat === "PTS") return p.category === "DOBLE" || p.category === "TRIPLE";
+  return p.category === selCat;
+}
+function filteredPlays() {
+  return S.plays.filter((p) => (selPlayer === "ALL" || p.player_numbers.includes(selPlayer)) && catOk(p));
+}
+function playersLabel(p) { return p.player_numbers.map((n) => "#" + n).join(" · "); }
+
+function renderChips() {
+  const chips = [["ALL", "Todos", null]].concat(S.player_stats.map((s) => [s.number, "#" + s.number + " " + s.name, D.colors[s.number] || "#ffd23c"]));
+  $("playerChips").innerHTML = chips.map(([k, label, color]) =>
+    `<button type="button" class="pchip" data-player="${esc(k)}" aria-pressed="${selPlayer === k}">` +
+    (color ? `<span class="dot" style="width:10px;height:10px;background:${esc(color)}" aria-hidden="true"></span>` : "") +
+    `${esc(label)}</button>`).join("");
+  $("playerChips").classList.toggle("hidden", S.player_stats.length < 2);
+}
+function renderKpis() {
+  const st = selPlayer === "ALL" ? S.player_stats : S.player_stats.filter((s) => s.number === selPlayer);
+  const sum = (k) => st.reduce((a, s) => a + (s[k] || 0), 0);
+  const kpis = [["Puntos directos", sum("points")], ["Asistencias verificadas", sum("assists")], ["Puntos creados", sum("points_created")],
+    ["Rebotes clave", sum("rebounds")], ["Robos y tapones", sum("steals_blocks")]];
+  $("kpis").innerHTML = kpis.map(([l, v]) => `<div class="kpi"><div class="v display">${esc(v)}</div><div class="l">${esc(l)}</div></div>`).join("");
+}
+function renderCats() {
+  $("catChips").innerHTML = CAT_FILTERS.map(([k, l]) => `<button type="button" class="cchip" data-cat="${k}" aria-pressed="${selCat === k}">${l}</button>`).join("");
+}
+function renderPlays() {
+  const plays = filteredPlays();
+  if (!plays.some((p) => p.play_id === currentId)) currentId = plays.length ? plays[0].play_id : null;
+  $("playCount").textContent = plays.length + (plays.length === 1 ? " jugada" : " jugadas");
+  $("plays").innerHTML = plays.map((p) => {
+    const c = CAT[p.category] || CAT.DOBLE;
+    return `<button type="button" class="play" data-play="${esc(p.play_id)}" aria-current="${p.play_id === currentId}">
+      <span style="display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%">
+        <span class="pill" style="background:${c[0]};color:${c[1]}">${esc(p.category)}</span>
+        <span class="small" style="color:var(--gold)">${esc(p.period)} · YT ${esc(p.yt_timestamp)}</span>
+      </span>
+      <span style="font-weight:600">${esc(p.title)}</span>
+      <span class="small muted">${esc(playersLabel(p))}</span>
+    </button>`;
+  }).join("") || '<p class="muted" style="margin:0">No hay jugadas para este filtro.</p>';
+  showCurrent(false);
+}
+function showCurrent(autoplay) {
+  const p = S.plays.find((x) => x.play_id === currentId);
+  $("emptyPlayer").classList.toggle("hidden", !!p);
+  $("playerBox").classList.toggle("hidden", !p);
+  if (!p) return;
+  const v = $("video");
+  const src = p.clip_filename ? media(p.clip_filename) : (S.master_video_filename ? media(S.master_video_filename) : "");
+  if (src && v.getAttribute("src") !== src) v.setAttribute("src", src);
+  if (autoplay && src) v.play().catch(() => {});
+  const c = CAT[p.category] || CAT.DOBLE;
+  const yt = S.youtube_id
+    ? `<a class="btn" target="_blank" rel="noopener" href="https://www.youtube.com/watch?v=${encodeURIComponent(S.youtube_id)}&t=${Number(p.yt_sec)}s">▶ YouTube ${esc(p.yt_timestamp)}</a>` : "";
+  const dl = p.clip_filename ? `<a class="btn" href="${media(p.clip_filename, true)}">Descargar clip</a>` : "";
+  $("nowPlaying").innerHTML = `
+    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px">
+      <div style="flex-grow:1;min-width:0;display:flex;flex-direction:column;gap:4px">
+        <span><span class="pill" style="background:${c[0]};color:${c[1]}">${esc(p.category)}</span></span>
+        <strong style="font-size:16px">${esc(p.title)}</strong>
+        <span class="small muted">${esc(p.period)} · YT ${esc(p.yt_timestamp)} · ${esc(playersLabel(p))}</span>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">${yt}${dl}</div>
+    </div>
+    <div class="tip">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#ffd23c" stroke-width="2" aria-hidden="true" style="flex-shrink:0;margin-top:2px"><path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V16h8v-1.3A7 7 0 0 0 12 2z"></path></svg>
+      <div><div class="small muted">Consejo del entrenador</div><div style="color:#e2e8f0">${esc(p.coach_tip)}</div></div>
+    </div>`;
+}
+function renderProfiles() {
+  const st = (selPlayer === "ALL" ? S.player_stats : S.player_stats.filter((s) => s.number === selPlayer))
+    .filter((s) => (s.strengths && s.strengths.length) || (s.improvements && s.improvements.length));
+  const list = (items) => items && items.length
+    ? `<ul style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px" class="soft">${items.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>`
+    : '<p class="small muted" style="margin:0">Sin datos.</p>';
+  $("profiles").innerHTML = st.map((s) => `
+    <section class="panel stack" style="flex:1 1 340px;min-width:0">
+      <div style="display:flex;align-items:center;gap:10px"><span class="dot" style="width:12px;height:12px;background:${esc(D.colors[s.number] || "#ffd23c")}"></span><h2 style="font-size:16px">#${esc(s.number)} ${esc(s.name)}</h2></div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px">
+        <div><div class="small" style="font-weight:700;color:var(--ok);margin-bottom:6px">FORTALEZAS</div>${list(s.strengths)}</div>
+        <div><div class="small" style="font-weight:700;color:#fb923c;margin-bottom:6px">A MEJORAR</div>${list(s.improvements)}</div>
+      </div>
+    </section>`).join("");
+}
+function renderNotes() {
+  const notes = (S.scoring_audit_notes || []).map((n) => String(n).replace(/aro LEFT/g, "hacia el aro izquierdo").replace(/aro RIGHT/g, "hacia el aro derecho"));
+  $("notesBox").classList.toggle("hidden", !notes.length);
+  $("notes").innerHTML = notes.map((n) => `<li>${esc(n)}</li>`).join("");
+}
+function renderAll() { renderChips(); renderKpis(); renderCats(); renderPlays(); renderProfiles(); }
+
+$("playerChips").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-player]");
+  if (b) { selPlayer = b.dataset.player; renderAll(); }
+});
+$("catChips").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-cat]");
+  if (b) { selCat = b.dataset.cat; renderCats(); renderPlays(); }
+});
+$("plays").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-play]");
+  if (!b) return;
+  currentId = b.dataset.play;
+  document.querySelectorAll("#plays .play").forEach((x) => x.setAttribute("aria-current", String(x === b)));
+  showCurrent(true);
+});
+$("copyLink").addEventListener("click", (e) => copyText(window.location.href, e.currentTarget));
+renderAll();
+renderNotes();
+"""
 
 
 def render_game_dashboard(job: JobState) -> str:
-    """Render the interactive multi-player dashboard + HTML5 MP4 clip player."""
+    """Render the progress page, or the interactive multi-player dashboard once completed."""
     if not job.summary:
-        refresh_js = (
-            "<script>setTimeout(() => location.reload(), 4000);</script>"
-            if job.stage not in {JobStage.COMPLETED, JobStage.FAILED}
-            else ""
+        return _render_progress_page(job)
+
+    summary = job.summary
+    colors = {p.number: p.arrow_color for p in job.request.players}
+    data = {"jobId": job.job_id, "summary": summary.model_dump(), "colors": colors}
+    periods = ", ".join(summary.periods_analyzed) or "todo el video"
+    source = "YouTube" if summary.youtube_id else "MP4 local"
+    master_btn = ""
+    mobile_dl = ""
+    if summary.master_video_filename:
+        href = f"/media/{_e(job.job_id)}/{_e(summary.master_video_filename)}?download=1"
+        master_btn = f'<a class="btn btn-primary" href="{href}">{_ICON_DOWNLOAD}Descargar resumen MP4</a>'
+        mobile_dl = (
+            f'<div class="mobile-dl"><a class="btn btn-primary" href="{href}">{_ICON_DOWNLOAD}'
+            "Descargar resumen para WhatsApp</a></div>"
         )
-        err_html = (
-            f'<div style="color:#f87171;margin-top:10px;">{html.escape(job.error)}</div>'
-            if job.error
-            else ""
-        )
-        return f"""<!DOCTYPE html>
-<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{html.escape(job.title)}</title>
-<style>body{{background:#0b1120;color:#f1f5f9;font-family:system-ui,sans-serif;padding:32px;}}.box{{max-width:720px;margin:0 auto;background:#111a2e;border:1px solid #1e293b;border-radius:14px;padding:24px;}}.bar{{height:12px;background:#0f172a;border-radius:999px;overflow:hidden;margin:14px 0;}}.fill{{height:100%;background:#38bdf8;width:{job.progress_pct}%;}}</style>
-</head><body><div class="box">
-<a href="/" style="color:#38bdf8;text-decoration:none;font-size:13px;">← Volver al inicio</a>
-<h1>{html.escape(job.title)}</h1>
-<p>Estado: <strong>{html.escape(job.stage.value.upper())} ({job.progress_pct}%)</strong></p>
-<div class="bar"><div class="fill"></div></div>
-<p style="color:#cbd5e1;">{html.escape(job.message)}</p>
-{err_html}
-</div>{refresh_js}</body></html>"""
 
-    summary_json = json.dumps(job.summary.model_dump(), ensure_ascii=False)
-    return f"""<!DOCTYPE html>
-<html lang="es">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>{html.escape(job.summary.title)} — Basket Scout</title>
-  <style>
-    :root {{ color-scheme: dark; --bg:#0b1120; --card:#111a2e; --border:#1e293b; --text:#f1f5f9; --muted:#94a3b8; --accent:#38bdf8; --gold:#ffd23c; }}
-    * {{ box-sizing: border-box; }}
-    body {{ margin:0; font-family: system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); }}
-    .wrap {{ max-width: 1120px; margin: 0 auto; padding: 20px 16px 48px; }}
-    .top {{ display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; margin-bottom:16px; }}
-    .btn {{ display:inline-block; background:#1e293b; color:var(--text); padding:8px 14px; border-radius:8px; text-decoration:none; font-size:13px; border:1px solid #334155; cursor:pointer; }}
-    .btn-primary {{ background:var(--accent); color:#0b1120; font-weight:700; border-color:var(--accent); }}
-    .kpis {{ display:grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap:12px; margin-bottom:18px; }}
-    .kpi {{ background:var(--card); border:1px solid var(--border); border-radius:12px; padding:14px; }}
-    .kpi .v {{ font-size:26px; font-weight:800; color:var(--gold); }}
-    .kpi .l {{ font-size:12px; color:var(--muted); margin-top:4px; }}
-    .grid {{ display:grid; grid-template-columns: 1.35fr 1fr; gap:16px; }}
-    @media (max-width: 860px) {{ .grid {{ grid-template-columns: 1fr; }} }}
-    .panel {{ background:var(--card); border:1px solid var(--border); border-radius:14px; padding:16px; }}
-    video {{ width:100%; border-radius:10px; background:#000; }}
-    .play-item {{ padding:10px 12px; border:1px solid var(--border); border-radius:10px; margin-top:8px; cursor:pointer; background:#0f172a; }}
-    .play-item:hover, .play-item.active {{ border-color: var(--accent); }}
-    .pill {{ font-size:11px; font-weight:700; padding:2px 8px; border-radius:999px; background:#38bdf822; color:var(--accent); }}
-    .filters {{ display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }}
-  </style>
-</head>
-<body>
-  <div class="wrap">
-    <div class="top">
-      <div>
-        <a href="/" style="color:var(--accent);text-decoration:none;font-size:13px;">← Todos los partidos</a>
-        <h1 style="margin:4px 0 0;font-size:22px;">{html.escape(job.summary.title)}</h1>
+    body = f"""
+<main class="wrap stack" style="gap:18px">
+  <div>
+    <a href="/" class="small" style="text-decoration:none">← Todos los partidos</a>
+    <div style="display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px;margin-top:6px">
+      <div style="flex-grow:1;min-width:0">
+        <h1 class="display">{_e(summary.title)}</h1>
+        <p class="muted" style="margin:4px 0 0">{_e(job.request.team_name_on_scoreboard)} · Períodos {_e(periods)} · {source} ·
+          analizado <time data-rel datetime="{_e(job.updated_at)}">{_e(_fmt_date(job.updated_at))}</time></p>
       </div>
-      <div id="masterBtnWrap"></div>
-    </div>
-
-    <div class="filters" id="playerSelector"></div>
-    <div class="kpis" id="kpiStrip"></div>
-
-    <div class="grid">
-      <div class="panel">
-        <video id="player" controls playsinline></video>
-        <div id="nowPlaying" style="margin-top:10px;"></div>
-      </div>
-      <div class="panel">
-        <h3 style="margin:0 0 8px;">Jugadas verificadas</h3>
-        <div id="playsList"></div>
+      <div class="head-actions" style="display:flex;flex-wrap:wrap;gap:8px">
+        <button type="button" id="copyLink" class="btn">{_ICON_LINK}Copiar link</button>
+        {master_btn}
       </div>
     </div>
   </div>
 
-  <script>
-    const JOB_ID = {json.dumps(job.job_id)};
-    const SUMMARY = {summary_json};
-    let selectedPlayer = "ALL";
+  <div id="playerChips" class="pchips" role="group" aria-label="Filtrar por jugador"></div>
+  <div id="kpis" class="kpis"></div>
 
-    const masterWrap = document.getElementById("masterBtnWrap");
-    if (SUMMARY.master_video_filename) {{
-      const u = `/media/${{JOB_ID}}/${{SUMMARY.master_video_filename}}`;
-      masterWrap.innerHTML = `<a class="btn btn-primary" href="${{u}}?download=1">⬇ Descargar Resumen MP4</a>`;
-    }}
+  <div class="row" style="gap:18px">
+    <section class="panel main-col stack" style="padding:16px;gap:14px">
+      <div id="playerBox" class="stack" style="gap:14px">
+        <video id="video" controls playsinline preload="metadata"></video>
+        <div id="nowPlaying" class="stack" style="gap:12px"></div>
+      </div>
+      <div id="emptyPlayer" class="hidden muted" style="aspect-ratio:16/9;border-radius:10px;background:var(--inner);border:1px dashed var(--line);display:flex;align-items:center;justify-content:center">No hay clips para este filtro.</div>
+    </section>
+    <section class="panel side-col stack" style="padding:16px">
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <h2 style="font-size:16px">Jugadas verificadas</h2><span id="playCount" class="small muted"></span>
+      </div>
+      <div id="catChips" class="cchips" role="group" aria-label="Filtrar por tipo de jugada"></div>
+      <div id="plays" class="plays"></div>
+    </section>
+  </div>
 
-    function renderPlayers() {{
-      const el = document.getElementById("playerSelector");
-      const btns = [`<button class="btn ${{selectedPlayer==='ALL'?'btn-primary':''}}" onclick="selectPlayer('ALL')">Todos</button>`];
-      for (const st of SUMMARY.player_stats) {{
-        btns.push(`<button class="btn ${{selectedPlayer===st.number?'btn-primary':''}}" onclick="selectPlayer('${{st.number}}')">#${{st.number}} ${{st.name}}</button>`);
-      }}
-      el.innerHTML = btns.join("");
-    }}
+  <div class="row" style="gap:18px;align-items:stretch">
+    <div id="profiles" class="row" style="gap:18px;flex:999 1 580px;min-width:0;align-items:stretch"></div>
+    <section id="notesBox" class="panel stack side-col" style="background:var(--inner);border-style:dashed">
+      <div style="display:flex;align-items:center;gap:8px">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" aria-hidden="true"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"></path><path d="M9 12l2 2 4-4"></path></svg>
+        <h2 style="font-size:16px">Notas de auditoría</h2>
+      </div>
+      <p class="small muted" style="margin:0">Solo se cuentan puntos si el zoom 2.5× muestra al jugador soltando el balón.</p>
+      <ul id="notes" class="soft small" style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px"></ul>
+    </section>
+  </div>
+</main>
+{mobile_dl}"""
 
-    function renderKpis() {{
-      const stats = selectedPlayer === "ALL"
-        ? SUMMARY.player_stats
-        : SUMMARY.player_stats.filter(s => s.number === selectedPlayer);
-      const pts = stats.reduce((a, s) => a + s.points, 0);
-      const ast = stats.reduce((a, s) => a + s.assists, 0);
-      const reb = stats.reduce((a, s) => a + s.rebounds, 0);
-      const dist = stats.reduce((a, s) => a + s.estimated_distance_m, 0);
-      document.getElementById("kpiStrip").innerHTML = `
-        <div class="kpi"><div class="v">${{pts}}</div><div class="l">Puntos directos</div></div>
-        <div class="kpi"><div class="v">${{ast}}</div><div class="l">Asistencias verificadas</div></div>
-        <div class="kpi"><div class="v">${{reb}}</div><div class="l">Rebotes clave</div></div>
-        <div class="kpi"><div class="v">~${{(dist/1000).toFixed(1)}} km</div><div class="l">Distancia estimada</div></div>
-      `;
-    }}
-
-    function playClip(play) {{
-      const video = document.getElementById("player");
-      const url = play.clip_filename
-        ? `/media/${{JOB_ID}}/${{play.clip_filename}}`
-        : (SUMMARY.master_video_filename ? `/media/${{JOB_ID}}/${{SUMMARY.master_video_filename}}` : "");
-      if (url) {{
-        video.src = url;
-        video.play().catch(() => {{}});
-      }}
-      const ytBtn = SUMMARY.youtube_id
-        ? `<a class="btn" target="_blank" href="https://www.youtube.com/watch?v=${{SUMMARY.youtube_id}}&t=${{play.yt_sec}}s">▶ YouTube ${{play.yt_timestamp}}</a>`
-        : "";
-      const dlBtn = play.clip_filename
-        ? `<a class="btn" href="/media/${{JOB_ID}}/${{play.clip_filename}}?download=1">⬇ Descargar clip</a>`
-        : "";
-      document.getElementById("nowPlaying").innerHTML = `
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-          <strong>${{play.title}}</strong>
-          <div style="display:flex;gap:8px;">${{ytBtn}} ${{dlBtn}}</div>
-        </div>
-        <p style="color:#cbd5e1;font-size:14px;margin:8px 0 0;">Entrenador: ${{play.coach_tip}}</p>
-      `;
-    }}
-
-    function renderPlays() {{
-      const plays = selectedPlayer === "ALL"
-        ? SUMMARY.plays
-        : SUMMARY.plays.filter(p => p.player_numbers.includes(selectedPlayer));
-      const list = document.getElementById("playsList");
-      list.innerHTML = plays.map((p, idx) => `
-        <div class="play-item" onclick='playClip(${{JSON.stringify(p)}})'>
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <span class="pill">${{p.category}}</span>
-            <span style="font-size:12px;color:#ffd23c;">${{p.period}} · YT ${{p.yt_timestamp}}</span>
-          </div>
-          <div style="font-weight:600;margin-top:6px;">${{p.title}}</div>
-          <div style="font-size:12px;color:#94a3b8;margin-top:3px;">${{p.coach_tip}}</div>
-        </div>
-      `).join("") || '<p style="color:#94a3b8;">No hay clips para este filtro.</p>';
-      if (plays.length > 0) playClip(plays[0]);
-    }}
-
-    function selectPlayer(num) {{
-      selectedPlayer = num;
-      renderPlayers();
-      renderKpis();
-      renderPlays();
-    }}
-
-    selectPlayer("ALL");
-  </script>
-</body>
-</html>"""
+    return _page(
+        f"{summary.title} — Basket Scout",
+        body,
+        nav="games",
+        head_extra=_DASH_CSS,
+        script=_DASH_JS.replace("__DATA__", _script_json(data)),
+    )
