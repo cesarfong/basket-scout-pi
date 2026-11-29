@@ -10,9 +10,12 @@ import os
 import re
 import stat
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Callable
 from urllib.parse import parse_qs, urljoin, urlsplit
@@ -472,6 +475,20 @@ def build_zoom_grid(
     return out_path
 
 
+def _gemini_retry_delay(retry_after: str | None, attempt: int) -> float:
+    if retry_after:
+        try:
+            if re.fullmatch(r"[0-9]+", retry_after):
+                return float(int(retry_after))
+            when = parsedate_to_datetime(retry_after)
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            return max(0.0, when.timestamp() - time.time())
+        except (ValueError, OverflowError, OSError):
+            pass
+    return 2 ** attempt  # With three attempts, wait 1s then 2s.
+
+
 def _gemini_generate_json(
     api_key: str,
     model: str,
@@ -496,12 +513,30 @@ def _gemini_generate_json(
             "responseMimeType": "application/json",
         },
     }
-    resp = httpx.post(
-        url,
-        json=payload,
-        headers={"x-goog-api-key": api_key},
-        timeout=180,
-    )
+    resp: httpx.Response | None = None
+    for attempt in range(3):
+        _cancel_check.get()()
+        retry_after = None
+        try:
+            resp = httpx.post(
+                url,
+                json=payload,
+                headers={"x-goog-api-key": api_key},
+                timeout=httpx.Timeout(300.0, connect=30.0),
+            )
+            if resp.status_code not in {429, 500, 502, 503, 504} or attempt == 2:
+                break
+            retry_after = resp.headers.get("Retry-After")
+        except (httpx.ReadTimeout, httpx.ConnectTimeout) as exc:
+            if attempt == 2:
+                raise RuntimeError(
+                    f"Gemini API ({model}) tardó demasiado en responder (timeout tras 3 intentos)."
+                ) from exc
+        deadline = time.monotonic() + _gemini_retry_delay(retry_after, attempt)
+        while (remaining := deadline - time.monotonic()) > 0:
+            _cancel_check.get()()
+            time.sleep(min(remaining, 0.25))
+    assert resp is not None
     try:
         resp.raise_for_status()
     except httpx.HTTPStatusError as exc:
@@ -527,7 +562,7 @@ def _gemini_generate_json(
     return json.loads(cleaned)
 
 
-SCAN_SHEETS_PER_CALL = 6
+SCAN_SHEETS_PER_CALL = 2
 STORYBOARD_TILES_PER_SHEET = 20
 
 
