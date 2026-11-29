@@ -92,6 +92,32 @@ def test_cancelling_a_running_job_stops_the_worker(tmp_path: Path, monkeypatch) 
     assert manager.delete("run01") is True
 
 
+def test_mcp_endpoint_answers_at_the_advertised_public_url(tmp_path: Path) -> None:
+    settings = _test_settings(tmp_path)
+    settings = settings.__class__(
+        **{**settings.__dict__, "public_base_url": "https://scout.example.ts.net:8443"}
+    )
+    init = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1"},
+        },
+    }
+    headers = {"Accept": "application/json, text/event-stream"}
+
+    with TestClient(create_app(settings), follow_redirects=False) as client:
+        for host in ("scout.example.ts.net:8443", "scout.example.ts.net", "localhost:8080"):
+            r = client.post("/mcp", json=init, headers={**headers, "Host": host})
+            assert r.status_code == 200, host
+            assert '"serverInfo"' in r.text
+        r_other = client.post("/mcp", json=init, headers={**headers, "Host": "evil.example"})
+        assert r_other.status_code == 421
+
+
 def test_completed_game_dashboard_and_mcp_tools(tmp_path: Path) -> None:
     settings = _test_settings(tmp_path)
     app = create_app(settings)
