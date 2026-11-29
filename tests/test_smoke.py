@@ -44,6 +44,54 @@ def test_health_and_home_page(tmp_path: Path) -> None:
         assert "Basket Scout" in r_home.text
 
 
+def _seed_job(manager, job_id: str, stage: JobStage) -> None:
+    req = AnalyzeGameRequest(source="game.mp4", title="Partido de prueba")
+    manager.save_job(
+        JobState(job_id=job_id, title=req.title, source=req.source, stage=stage, request=req)
+    )
+
+
+def test_cancel_and_delete_games_from_the_list(tmp_path: Path) -> None:
+    app = create_app(_test_settings(tmp_path))
+    manager = app.state.job_manager
+    _seed_job(manager, "stuck01", JobStage.AUDITING)
+
+    with TestClient(app) as client:
+        assert 'data-cancel="stuck01"' in client.get("/").text
+        # An analysis in progress must be cancelled before its files are removed.
+        assert client.delete("/api/games/stuck01").status_code == 409
+
+        assert client.post("/api/games/stuck01/cancel").json()["stage"] == "cancelled"
+        home = client.get("/").text
+        assert 'data-delete="stuck01"' in home and "CANCELADO" in home
+
+        assert client.delete("/api/games/stuck01").status_code == 200
+        assert not (tmp_path / "jobs" / "stuck01").exists()
+        assert client.delete("/api/games/stuck01").status_code == 404
+        assert client.delete("/api/games/..").status_code == 404
+
+
+def test_cancelling_a_running_job_stops_the_worker(tmp_path: Path, monkeypatch) -> None:
+    from app import jobs
+
+    manager = create_app(_test_settings(tmp_path)).state.job_manager
+    _seed_job(manager, "run01", JobStage.QUEUED)
+    reached_end = []
+
+    def fake_pipeline(job_id, request, settings, on_progress):
+        on_progress(JobStage.DOWNLOADING, 10, "Descargando")
+        manager.cancel(job_id)
+        on_progress(JobStage.STORYBOARDS, 30, "Storyboards")
+        reached_end.append(True)
+
+    monkeypatch.setattr(jobs, "run_full_pipeline", fake_pipeline)
+    manager._run_job("run01", manager.get_job("run01").request)
+
+    assert not reached_end
+    assert manager.get_job("run01").stage == JobStage.CANCELLED
+    assert manager.delete("run01") is True
+
+
 def test_completed_game_dashboard_and_mcp_tools(tmp_path: Path) -> None:
     settings = _test_settings(tmp_path)
     app = create_app(settings)
@@ -115,6 +163,12 @@ def test_completed_game_dashboard_and_mcp_tools(tmp_path: Path) -> None:
         r_dash = client.get(f"/games/{job_id}")
         assert r_dash.status_code == 200
         assert "Coast-to-coast de Jugador #10" in r_dash.text
+
+        # Re-analysis reopens the form with this game's stored request.
+        assert f'href="/?from={job_id}"' in r_dash.text
+        r_prefill = client.get(f"/?from={job_id}")
+        assert '"prefill": {"source": "https://www.youtube.com/watch?v=demo1234567"' in r_prefill.text
+        assert '"prefill": null' in client.get("/?from=missing").text
 
         r_media = client.get(f"/media/{job_id}/P4_01_anotado.mp4")
         assert r_media.status_code == 200

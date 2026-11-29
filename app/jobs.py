@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import shutil
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -11,6 +13,24 @@ from pathlib import Path
 from app.config import Settings
 from app.models import AnalyzeGameRequest, GameSummary, JobStage, JobState
 from app.pipeline import run_full_pipeline
+
+ACTIVE_STAGES = {
+    JobStage.QUEUED,
+    JobStage.DOWNLOADING,
+    JobStage.STORYBOARDS,
+    JobStage.AUDITING,
+    JobStage.RENDERING,
+}
+CANCEL_MESSAGE = "Análisis cancelado por el usuario."
+_JOB_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
+
+
+class JobCancelled(Exception):
+    """Raised inside the worker thread to stop a job the user cancelled."""
+
+
+class JobBusyError(Exception):
+    """The job's worker thread is still running, so its files cannot be removed yet."""
 
 
 class JobManager:
@@ -22,6 +42,8 @@ class JobManager:
         self.jobs_root.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="scout")
+        self._cancelled: set[str] = set()
+        self._working: set[str] = set()
 
     def _status_path(self, job_id: str) -> Path:
         return self.jobs_root / job_id / "status.json"
@@ -67,8 +89,38 @@ class JobManager:
         self._executor.submit(self._run_job, job_id, request)
         return state
 
+    def _mark_cancelled(self, job_id: str) -> JobState | None:
+        state = self.get_job(job_id)
+        if state:
+            state.stage = JobStage.CANCELLED
+            state.error = CANCEL_MESSAGE
+            state.message = CANCEL_MESSAGE
+            self.save_job(state)
+        return state
+
+    def cancel(self, job_id: str) -> JobState | None:
+        """Cancel a queued or running job. The worker stops at its next progress update."""
+        state = self.get_job(job_id)
+        if not state or state.stage not in ACTIVE_STAGES:
+            return state
+        self._cancelled.add(job_id)
+        return self._mark_cancelled(job_id)
+
+    def delete(self, job_id: str) -> bool:
+        """Remove a finished, failed, or cancelled job and all of its files."""
+        if not _JOB_ID_RE.fullmatch(job_id) or not self._status_path(job_id).is_file():
+            return False
+        state = self.get_job(job_id)
+        if job_id in self._working or (state and state.stage in ACTIVE_STAGES):
+            raise JobBusyError(job_id)
+        shutil.rmtree(self.jobs_root / job_id)
+        self._cancelled.discard(job_id)
+        return True
+
     def _run_job(self, job_id: str, request: AnalyzeGameRequest) -> None:
         def on_progress(stage: JobStage, pct: int, message: str) -> None:
+            if job_id in self._cancelled:
+                raise JobCancelled(job_id)
             current = self.get_job(job_id)
             if not current:
                 return
@@ -77,10 +129,15 @@ class JobManager:
             current.message = message
             self.save_job(current)
 
+        self._working.add(job_id)
         try:
+            if job_id in self._cancelled:
+                raise JobCancelled(job_id)
             summary: GameSummary = run_full_pipeline(
                 job_id, request, self.settings, on_progress
             )
+            if job_id in self._cancelled:
+                raise JobCancelled(job_id)
             current = self.get_job(job_id)
             if current:
                 current.stage = JobStage.COMPLETED
@@ -88,10 +145,18 @@ class JobManager:
                 current.message = "Análisis completado y clips listos."
                 current.summary = summary
                 self.save_job(current)
+        except JobCancelled:
+            # Re-assert: a progress update may have raced with the cancel request.
+            self._mark_cancelled(job_id)
         except Exception as exc:
+            if job_id in self._cancelled:
+                self._mark_cancelled(job_id)
+                return
             current = self.get_job(job_id)
             if current:
                 current.stage = JobStage.FAILED
                 current.error = str(exc)
                 current.message = f"Error: {exc}"
                 self.save_job(current)
+        finally:
+            self._working.discard(job_id)

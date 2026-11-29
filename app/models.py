@@ -17,6 +17,7 @@ class JobStage(str, Enum):
     RENDERING = "rendering"
     COMPLETED = "completed"
     FAILED = "failed"
+    CANCELLED = "cancelled"
 
 
 class PlayerProfile(BaseModel):

@@ -140,6 +140,31 @@ def test_retired_model_404_tells_user_which_setting_to_update(
     assert "no longer available" in message
 
 
+# --------------------------------------------------------------------- hls download
+
+
+def test_segment_download_follows_cdn_redirects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "first.test":
+            return httpx.Response(302, headers={"Location": "https://second.test/seg.ts"})
+        return httpx.Response(200, content=b"segment-bytes")
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        pipeline.httpx,
+        "Client",
+        lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
+    )
+
+    out_ts = tmp_path / "out.ts"
+    offset = pipeline._download_segments([(5.0, "https://first.test/seg.ts")], 0, 5, out_ts)
+
+    assert offset == 0.0
+    assert out_ts.read_bytes() == b"segment-bytes"
+
+
 # --------------------------------------------------------------------- scan coverage
 
 

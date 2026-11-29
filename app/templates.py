@@ -232,6 +232,8 @@ _HOME_CSS = """
 .job-card:hover { color:var(--text); border-color:var(--accent); }
 .job-card.running { border-color:var(--accent); }
 .job-top { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+.job-err { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; overflow-wrap:anywhere; }
+.job-actions { display:flex; flex-wrap:wrap; align-items:center; gap:4px 16px; border-top:1px solid var(--border); padding-top:8px; }
 @media (max-width: 640px) {
   .grid3, .grid4 { grid-template-columns:repeat(2, minmax(0,1fr)); }
   .grid3 .span2 { grid-column:span 2; }
@@ -430,10 +432,45 @@ document.querySelectorAll("[data-retry]").forEach((b) => b.addEventListener("cli
   const req = DATA.retry[b.dataset.retry];
   if (req) postGame(req, b);
 }));
+async function jobAction(btn, url, method, failMsg) {
+  btn.disabled = true;
+  try {
+    const res = await fetch(url, {method});
+    if (res.ok) { window.location.href = "/#partidos"; window.location.reload(); return; }
+    const data = await res.json().catch(() => ({}));
+    alert(data.detail || failMsg);
+  } catch (e) {
+    alert("No hay conexión con el servidor de Basket Scout.");
+  }
+  btn.disabled = false;
+}
+document.querySelectorAll("[data-cancel]").forEach((b) => b.addEventListener("click", () => {
+  if (confirm("¿Cancelar el análisis de «" + b.dataset.title + "»?"))
+    jobAction(b, "/api/games/" + b.dataset.cancel + "/cancel", "POST", "No se pudo cancelar el análisis.");
+}));
+document.querySelectorAll("[data-delete]").forEach((b) => b.addEventListener("click", () => {
+  if (confirm("¿Eliminar «" + b.dataset.title + "» con sus clips? No se puede deshacer."))
+    jobAction(b, "/api/games/" + b.dataset.delete, "DELETE", "No se pudo eliminar el partido.");
+}));
 $("jobSearch") && $("jobSearch").addEventListener("input", (e) => {
   const q = e.target.value.trim().toLowerCase();
   document.querySelectorAll(".job-card").forEach((c) => c.classList.toggle("hidden", q && !c.dataset.search.includes(q)));
 });
+
+// ---- re-analysis: load a previous game's data into the form
+function fmtTime(sec) { return Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0"); }
+if (DATA.prefill) {
+  const r = DATA.prefill;
+  $("source").value = r.source;
+  $("title").value = r.title;
+  $("scoreboard").value = r.team_name_on_scoreboard;
+  players = r.players.map((p) => Object.assign({}, p));
+  if (r.periods.length) {
+    periodMode = "some";
+    periods = r.periods.map((p) => ({label: p.label, start: fmtTime(p.start_sec), end: fmtTime(p.end_sec)}));
+  }
+  updatePreview();
+}
 
 renderPlayers();
 renderPeriods();
@@ -449,7 +486,9 @@ _STAGE_LABELS = {
     JobStage.RENDERING: "RENDERIZANDO",
     JobStage.COMPLETED: "LISTO",
     JobStage.FAILED: "ERROR",
+    JobStage.CANCELLED: "CANCELADO",
 }
+_STOPPED_STAGES = {JobStage.FAILED, JobStage.CANCELLED}
 
 
 def _job_card(job: JobState, queue_pos: int | None) -> str:
@@ -458,45 +497,57 @@ def _job_card(job: JobState, queue_pos: int | None) -> str:
     search = f"{job.title} {team} {players_text}".lower()
     when = f'<time data-rel datetime="{_e(job.created_at)}">{_e(_fmt_date(job.created_at))}</time>'
     meta = f'<span class="small muted">{_e(team)} · {_e(players_text)} · {when}</span>'
-    href = f"/games/{_e(job.job_id)}"
+    jid = _e(job.job_id)
     label = _STAGE_LABELS.get(job.stage, job.stage.value.upper())
+
+    def action(attr: str, text: str, style: str = "") -> str:
+        return (
+            f'<button type="button" class="btn-link small" style="cursor:pointer;{style}" '
+            f'{attr}="{jid}" data-title="{_e(job.title)}">{text}</button>'
+        )
+
+    edit = f'<a class="small" style="font-weight:600;text-decoration:none" href="/?from={jid}">Editar</a>'
+    delete = action("data-delete", "Eliminar", "color:var(--err)")
+    card_class = "job-card"
 
     if job.stage == JobStage.COMPLETED:
         n_plays = len(job.summary.plays) if job.summary else 0
-        extra = f'<span class="small soft">{n_plays} {"jugada" if n_plays == 1 else "jugadas"} verificadas'
+        detail = f'<span class="small soft">{n_plays} {"jugada" if n_plays == 1 else "jugadas"} verificadas'
         if job.summary and job.summary.master_video_filename:
-            extra += " · resumen MP4 listo"
-        extra += "</span>"
-        return (
-            f'<a class="job-card" href="{href}" data-search="{_e(search)}"><div class="job-top"><strong>{_e(job.title)}</strong>'
-            f'<span class="badge b-ok">{label}</span></div>{extra}{meta}</a>'
-        )
-    if job.stage == JobStage.FAILED:
+            detail += " · resumen MP4 listo"
+        detail += "</span>"
+        badge, actions = "b-ok", [edit, delete]
+    elif job.stage in _STOPPED_STAGES:
         err = job.error or job.message
-        return (
-            f'<div class="job-card" data-search="{_e(search)}"><div class="job-top">'
-            f'<a href="{href}" style="color:var(--text);font-weight:700;text-decoration:none">{_e(job.title)}</a>'
-            f'<span class="badge b-err">{label}</span></div>'
-            f'<span class="small" style="color:#fca5a5">{_e(err)}</span>{meta}'
-            f'<button type="button" class="btn-link small" style="align-self:flex-start;cursor:pointer" '
-            f'data-retry="{_e(job.job_id)}">Reintentar</button></div>'
-        )
-    if job.stage == JobStage.QUEUED:
+        color = "#fca5a5" if job.stage == JobStage.FAILED else "var(--muted)"
+        detail = f'<span class="small job-err" style="color:{color}" title="{_e(err)}">{_e(err)}</span>'
+        badge = "b-err" if job.stage == JobStage.FAILED else "b-queue"
+        actions = [action("data-retry", "Reintentar"), edit, delete]
+    elif job.stage == JobStage.QUEUED:
         pos = f"Posición {queue_pos} en la cola" if queue_pos else "En cola"
-        return (
-            f'<a class="job-card" href="{href}" data-search="{_e(search)}"><div class="job-top"><strong>{_e(job.title)}</strong>'
-            f'<span class="badge b-queue">{label}</span></div><span class="small muted">{_e(pos)}</span>{meta}</a>'
+        detail = f'<span class="small muted">{_e(pos)}</span>'
+        badge, actions = "b-queue", [edit, action("data-cancel", "Cancelar", "color:var(--err)")]
+    else:
+        card_class += " running"
+        label = f"{label} · {job.progress_pct}%"
+        detail = (
+            f'<div class="bar" style="height:6px"><div style="width:{job.progress_pct}%"></div></div>'
+            f'<span class="small soft">{_e(job.message)}</span>'
         )
+        badge, actions = "b-run", [edit, action("data-cancel", "Cancelar", "color:var(--err)")]
+
     return (
-        f'<a class="job-card running" href="{href}" data-search="{_e(search)}"><div class="job-top"><strong>{_e(job.title)}</strong>'
-        f'<span class="badge b-run">{label} · {job.progress_pct}%</span></div>'
-        f'<div class="bar" style="height:6px"><div style="width:{job.progress_pct}%"></div></div>'
-        f'<span class="small soft">{_e(job.message)}</span>{meta}</a>'
+        f'<div class="{card_class}" data-search="{_e(search)}"><div class="job-top">'
+        f'<a href="/games/{jid}" style="color:var(--text);font-weight:700;text-decoration:none">{_e(job.title)}</a>'
+        f'<span class="badge {badge}">{label}</span></div>{detail}{meta}'
+        f'<div class="job-actions">{"".join(actions)}</div></div>'
     )
 
 
-def render_home_page(jobs: list[JobState], public_base_url: str) -> str:
-    """Render the home page with the step-by-step game form and the job history."""
+def render_home_page(
+    jobs: list[JobState], public_base_url: str, prefill: JobState | None = None
+) -> str:
+    """Render the home page with the game form (optionally pre-filled from a past job) and history."""
     queued = sorted((j for j in jobs if j.stage == JobStage.QUEUED), key=lambda j: j.created_at)
     queue_pos = {j.job_id: i for i, j in enumerate(queued, start=1)}
     cards = "\n".join(_job_card(j, queue_pos.get(j.job_id)) for j in jobs)
@@ -511,8 +562,16 @@ def render_home_page(jobs: list[JobState], public_base_url: str) -> str:
 
     data = {
         "defaultPlayer": default_sample_player().model_dump(),
-        "retry": {j.job_id: j.request.model_dump() for j in jobs if j.stage == JobStage.FAILED},
+        "retry": {j.job_id: j.request.model_dump() for j in jobs if j.stage in _STOPPED_STAGES},
+        "prefill": prefill.request.model_dump() if prefill else None,
     }
+    prefill_note = (
+        f'<p class="small soft" style="margin:0 0 14px;padding:10px 14px;border:1px solid var(--accent);border-radius:10px">'
+        f"Datos cargados de <strong>{_e(prefill.title)}</strong>. Revísalos y vuelve a analizar. "
+        '<a href="/">Empezar en blanco</a></p>'
+        if prefill
+        else ""
+    )
 
     body = f"""
 <main class="wrap">
@@ -522,6 +581,7 @@ def render_home_page(jobs: list[JobState], public_base_url: str) -> str:
   </div>
   <div class="row">
     <form id="newGameForm" class="main-col stack" novalidate>
+      {prefill_note}
       <section class="panel">
         <div class="step-head"><span class="step-num">1</span><h2>Video del partido</h2></div>
         <label class="field" for="source">Link de YouTube o ruta del MP4</label>
@@ -657,7 +717,7 @@ def _failed_step_index(pct: int) -> int:
 
 
 def _render_progress_page(job: JobState) -> str:
-    failed = job.stage == JobStage.FAILED
+    failed = job.stage in _STOPPED_STAGES
     if failed:
         current = _failed_step_index(job.progress_pct)
     elif job.stage == JobStage.QUEUED:
@@ -689,6 +749,7 @@ def _render_progress_page(job: JobState) -> str:
     stage_title = {
         JobStage.QUEUED: "En cola: empieza cuando termine el análisis actual",
         JobStage.FAILED: "El análisis se detuvo",
+        JobStage.CANCELLED: "Análisis cancelado",
         JobStage.COMPLETED: "Análisis completado",
     }.get(job.stage, _STEPS[current][1] if current >= 0 else "")
     pct_color = "var(--err)" if failed else "var(--gold)"
@@ -699,6 +760,7 @@ def _render_progress_page(job: JobState) -> str:
             f'<div class="form-error" role="alert"><strong>Error:</strong> {_e(job.error or job.message)}</div>'
             '<div style="display:flex;gap:8px;flex-wrap:wrap">'
             '<button type="button" id="retryBtn" class="btn btn-primary">Reintentar</button>'
+            f'<a class="btn" href="/?from={_e(job.job_id)}">Editar datos y reanalizar</a>'
             '<a class="btn" href="/">Volver al inicio</a></div>'
         )
     live = "" if failed or job.stage == JobStage.COMPLETED else (
@@ -962,6 +1024,7 @@ def render_game_dashboard(job: JobState) -> str:
       </div>
       <div class="head-actions" style="display:flex;flex-wrap:wrap;gap:8px">
         <button type="button" id="copyLink" class="btn">{_ICON_LINK}Copiar link</button>
+        <a class="btn" href="/?from={_e(job.job_id)}">Reanalizar</a>
         {master_btn}
       </div>
     </div>

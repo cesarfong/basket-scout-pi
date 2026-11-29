@@ -91,7 +91,7 @@ def hex_to_bgr(hex_color: str) -> tuple[int, int, int]:
 
 def parse_m3u8(m3u8_url: str) -> list[tuple[float, str]]:
     """Parse an HLS media playlist into (duration_sec, segment_url) tuples."""
-    resp = httpx.get(m3u8_url, timeout=30)
+    resp = httpx.get(m3u8_url, timeout=30, follow_redirects=True)
     resp.raise_for_status()
     segments: list[tuple[float, str]] = []
     cur_dur = 0.0
@@ -128,7 +128,8 @@ def _download_segments(
 
     def fetch(item: tuple[int, str]) -> tuple[int, bytes]:
         idx, url = item
-        with httpx.Client(timeout=30) as client:
+        # YouTube's CDN answers some segment requests with a 302 to another host.
+        with httpx.Client(timeout=30, follow_redirects=True) as client:
             r = client.get(url)
             r.raise_for_status()
             return idx, r.content
