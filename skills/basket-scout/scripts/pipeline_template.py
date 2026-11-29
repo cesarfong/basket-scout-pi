@@ -8,6 +8,8 @@ Basket Scout — Reference Pipeline Template (OS-Agnostic)
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -80,9 +82,13 @@ def download_periods_hls(youtube_url: str, periods: list, work_dir: str) -> None
 
     for fname, start_sec, end_sec in periods:
         out_mp4 = os.path.join(work_dir, fname)
-        if os.path.exists(out_mp4) and os.path.getsize(out_mp4) > 5_000_000:
+        identity = json.dumps([info["id"], start_sec, end_sec])
+        cache_key = hashlib.sha256(identity.encode()).hexdigest()
+        marker = Path(out_mp4 + ".cache-key")
+        if (os.path.exists(out_mp4) and os.path.getsize(out_mp4) > 5_000_000
+                and marker.is_file() and marker.read_bytes() == cache_key.encode()):
             continue
-        tmp_dir = os.path.join(work_dir, "tmp_" + os.path.splitext(fname)[0])
+        tmp_dir = os.path.join(work_dir, "tmp_" + os.path.splitext(fname)[0], cache_key)
         os.makedirs(tmp_dir, exist_ok=True)
 
         v_sel = [(i, u) for i, (s, e, u) in enumerate(v_segs) if e > start_sec and s < end_sec]
@@ -116,5 +122,7 @@ def download_periods_hls(youtube_url: str, periods: list, work_dir: str) -> None
                 with open(a_files[i], "rb") as in_f:
                     out_f.write(in_f.read())
 
+        marker.unlink(missing_ok=True)
         subprocess.run([ffmpeg_bin, "-y", "-i", v_ts, "-i", a_ts, "-c", "copy", out_mp4], check=True)
+        marker.write_bytes(cache_key.encode())
         print(f"Saved period {out_mp4} (actual start offset: {v_segs[v_sel[0][0]][0]:.2f}s)")
