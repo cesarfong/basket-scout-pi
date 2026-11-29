@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Basket Scout — Dashboard del partido</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&amp;family=Inter:wght@400;500;600;700&amp;display=swap">
+<style>
+body{margin:0;background:#0b1120}
+a{color:#38bdf8}a:hover{color:#7dd3fc}
+</style>
+</helmet>
+<div style="min-height: 1560px; background: #0b1120; color: #f1f5f9; font-family: Inter, system-ui, sans-serif; font-size: 14px;">
+
+  <header style="border-bottom: 1px solid #1e293b; background: #0d1527;">
+    <div style="max-width: 1240px; margin: 0 auto; padding: 14px 24px; display: flex; flex-wrap: wrap; align-items: center; gap: 16px;">
+      <a href="Main.dc.html" style="display: flex; align-items: center; gap: 10px; text-decoration: none; color: #f1f5f9;">
+        <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#ffd23c" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M2 12h20M12 2v20M5 5c3 3 3 11 0 14M19 5c-3 3-3 11 0 14"></path></svg>
+        <span style="font-family: 'Barlow Condensed', sans-serif; font-weight: 700; font-size: 24px; letter-spacing: 0.5px;">BASKET SCOUT</span>
+      </a>
+      <nav aria-label="Principal" style="display: flex; gap: 4px; flex-grow: 1;">
+        <a href="Main.dc.html" style="padding: 8px 12px; border-radius: 8px; color: #cbd5e1; text-decoration: none;">Nuevo análisis</a>
+        <a href="Main.dc.html" style="padding: 8px 12px; border-radius: 8px; background: #1e293b; color: #f1f5f9; text-decoration: none; font-weight: 600;">Partidos</a>
+      </nav>
+    </div>
+  </header>
+
+  <main style="max-width: 1240px; margin: 0 auto; padding: 22px 24px 64px; display: flex; flex-direction: column; gap: 18px;">
+    <div>
+      <a href="Main.dc.html" style="font-size: 13px; text-decoration: none;">← Todos los partidos</a>
+      <div style="display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin-top: 6px;">
+        <div style="flex-grow: 1; min-width: 0;">
+          <h1 style="margin: 0; font-family: 'Barlow Condensed', sans-serif; font-weight: 700; font-size: 40px;">Norte vs. Sur — Fecha 3</h1>
+          <p style="margin: 4px 0 0; color: #94a3b8;">NORTE · Períodos P2, P4 · YouTube · analizado ayer</p>
+        </div>
+        <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+          <a href="#" style="display: inline-flex; align-items: center; gap: 8px; border: 1px solid #334155; background: #1e293b; color: #f1f5f9; border-radius: 10px; padding: 11px 14px; text-decoration: none; font-size: 13px;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"></path></svg>Copiar link</a>
+          <a href="#" style="display: inline-flex; align-items: center; gap: 8px; background: #38bdf8; color: #0b1120; font-weight: 700; border-radius: 10px; padding: 11px 16px; text-decoration: none; font-size: 13px;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path></svg>Descargar resumen MP4</a>
+        </div>
+      </div>
+    </div>
+
+    <div role="group" aria-label="Filtrar por jugador" style="display: flex; flex-wrap: wrap; gap: 8px;">
+      <sc-for list="{{chips}}" as="c" hint-placeholder-count="3">
+        <button type="button" onClick="{{c.pick}}" style="display: inline-flex; align-items: center; gap: 8px; border-radius: 999px; padding: 9px 16px; font-size: 14px; font-weight: 600; cursor: pointer; background: {{c.bg}}; color: {{c.fg}}; border: 1px solid {{c.bd}};">
+          <sc-if value="{{c.hasDot}}" hint-placeholder-val="{{ true }}"><span style="width: 10px; height: 10px; border-radius: 999px; background: {{c.dot}};" aria-hidden="true"></span></sc-if>
+          {{c.label}}
+        </button>
+      </sc-for>
+    </div>
+
+    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px;">
+      <sc-for list="{{kpis}}" as="k" hint-placeholder-count="6">
+        <div style="background: #111a2e; border: 1px solid #1e293b; border-radius: 12px; padding: 14px 16px;">
+          <div style="font-family: 'Barlow Condensed', sans-serif; font-weight: 700; font-size: 34px; line-height: 1.1; color: #ffd23c;">{{k.value}}</div>
+          <div style="font-size: 12px; color: #94a3b8; margin-top: 2px;">{{k.label}}</div>
+        </div>
+      </sc-for>
+    </div>
+
+    <div style="display: flex; flex-wrap: wrap; gap: 18px; align-items: flex-start;">
+      <section style="flex: 999 1 620px; min-width: 0; background: #111a2e; border: 1px solid #1e293b; border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 14px;">
+        <sc-if value="{{hasCurrent}}" hint-placeholder-val="{{ true }}">
+          <div style="position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 10px; overflow: hidden; background: #3b2a1a;">
+            <div style="position: absolute; left: 6%; right: 6%; top: 34%; bottom: 8%; border: 2px solid rgba(255,255,255,0.35); border-radius: 4px;"></div>
+            <div style="position: absolute; left: 50%; top: 34%; bottom: 8%; width: 2px; background: rgba(255,255,255,0.35);"></div>
+            <div style="position: absolute; right: 6%; top: 50%; width: 18%; height: 28%; border: 2px solid rgba(255,255,255,0.35); border-right: none; border-radius: 999px 0 0 999px;"></div>
+            <div style="position: absolute; right: 7%; top: 47%; width: 24px; height: 8px; border: 2px solid #f97316; border-radius: 999px;"></div>
+
+            <div style="position: absolute; left: 0; right: 0; top: 0; background: rgba(11,17,32,0.92); padding: 10px 14px; display: flex; align-items: center; gap: 12px;">
+              <span style="font-size: 11px; font-weight: 800; padding: 4px 9px; border-radius: 6px; background: {{cur.pillFg}}; color: #0b1120;">{{cur.category}}</span>
+              <div style="flex-grow: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px;">
+                <span style="font-weight: 700; font-size: 14px;">{{cur.title}}</span>
+                <span style="font-size: 12px; color: #cbd5e1;">Entrenador: {{cur.tip}}</span>
+              </div>
+              <span style="font-size: 12px; color: #ffd23c; white-space: nowrap;">{{cur.period}} · YT {{cur.yt}}</span>
+            </div>
+
+            <div style="position: absolute; left: 58%; top: 40%; display: flex; flex-direction: column; align-items: center; gap: 2px;">
+              <span style="font-family: 'Barlow Condensed', sans-serif; font-weight: 700; font-size: 18px; color: #0b1120; background: {{cur.arrowColor}}; border-radius: 6px; padding: 0 7px;">#{{cur.arrowNum}}</span>
+              <svg width="22" height="16" viewBox="0 0 22 16" aria-hidden="true"><path d="M0 0h22L11 16z" fill="{{cur.arrowColor}}"></path></svg>
+              <div style="width: 26px; height: 64px; border-radius: 12px 12px 4px 4px; background: rgba(30,64,175,0.85);"></div>
+              <div style="width: 58px; height: 16px; border-radius: 999px; border: 3px solid {{cur.arrowColor}}; margin-top: -8px;"></div>
+            </div>
+
+            <div style="position: absolute; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.65); padding: 8px 12px; display: flex; align-items: center; gap: 10px;">
+              <button type="button" aria-label="Reproducir" style="border: none; background: transparent; color: #f1f5f9; cursor: pointer; padding: 0; display: flex;"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5v14l12-7z"></path></svg></button>
+              <div style="flex-grow: 1; height: 4px; border-radius: 999px; background: rgba(255,255,255,0.25);"><div style="width: 33%; height: 100%; border-radius: 999px; background: #38bdf8;"></div></div>
+              <span style="font-size: 12px; color: #f1f5f9;">0:04 / 0:12</span>
+            </div>
+          </div>
+
+          <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px;">
+            <div style="flex-grow: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px;">
+              <strong style="font-size: 16px;">{{cur.title}}</strong>
+              <span style="font-size: 12px; color: #94a3b8;">{{cur.period}} · YT {{cur.yt}} · {{cur.playersLabel}}</span>
+            </div>
+            <a href="#" style="display: inline-flex; align-items: center; gap: 6px; border: 1px solid #334155; background: #1e293b; color: #f1f5f9; border-radius: 8px; padding: 9px 12px; text-decoration: none; font-size: 13px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5v14l12-7z"></path></svg>YouTube {{cur.yt}}</a>
+            <a href="#" style="display: inline-flex; align-items: center; gap: 6px; border: 1px solid #334155; background: #1e293b; color: #f1f5f9; border-radius: 8px; padding: 9px 12px; text-decoration: none; font-size: 13px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path></svg>Descargar clip</a>
+          </div>
+          <div style="background: #0f172a; border: 1px solid #1e293b; border-radius: 10px; padding: 12px 14px; display: flex; gap: 10px; align-items: flex-start;">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#ffd23c" stroke-width="2" aria-hidden="true" style="flex-shrink: 0; margin-top: 1px;"><path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V16h8v-1.3A7 7 0 0 0 12 2z"></path></svg>
+            <div><div style="font-size: 12px; color: #94a3b8; margin-bottom: 2px;">Consejo del entrenador</div><div style="color: #e2e8f0;">{{cur.tip}}</div></div>
+          </div>
+        </sc-if>
+        <sc-if value="{{noCurrent}}" hint-placeholder-val="{{ false }}">
+          <div style="aspect-ratio: 16 / 9; border-radius: 10px; background: #0f172a; border: 1px dashed #334155; display: flex; align-items: center; justify-content: center; color: #94a3b8;">No hay clips para este filtro.</div>
+        </sc-if>
+      </section>
+
+      <section style="flex: 1 1 380px; min-width: 0; background: #111a2e; border: 1px solid #1e293b; border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 12px;">
+        <div style="display: flex; align-items: center; justify-content: space-between;">
+          <h2 style="margin: 0; font-size: 16px;">Jugadas verificadas</h2>
+          <span style="font-size: 12px; color: #94a3b8;">{{countLabel}}</span>
+        </div>
+        <div role="group" aria-label="Filtrar por tipo" style="display: flex; flex-wrap: wrap; gap: 6px;">
+          <sc-for list="{{cats}}" as="t" hint-placeholder-count="6">
+            <button type="button" onClick="{{t.pick}}" style="border-radius: 999px; padding: 6px 11px; font-size: 12px; font-weight: 600; cursor: pointer; background: {{t.bg}}; color: {{t.fg}}; border: 1px solid {{t.bd}};">{{t.label}}</button>
+          </sc-for>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 8px; max-height: 560px; overflow-y: auto;">
+          <sc-for list="{{plays}}" as="p" hint-placeholder-count="6">
+            <button type="button" onClick="{{p.pick}}" style="text-align: left; font: inherit; color: #f1f5f9; cursor: pointer; border-radius: 10px; padding: 11px 12px; display: flex; flex-direction: column; gap: 5px; background: {{p.bg}}; border: 1px solid {{p.bd}};">
+              <span style="display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%;">
+                <span style="font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: {{p.pillBg}}; color: {{p.pillFg}};">{{p.category}}</span>
+                <span style="font-size: 12px; color: #ffd23c;">{{p.period}} · YT {{p.yt}}</span>
+              </span>
+              <span style="font-weight: 600;">{{p.title}}</span>
+              <span style="font-size: 12px; color: #94a3b8;">{{p.playersLabel}}</span>
+            </button>
+          </sc-for>
+          <sc-if value="{{noCurrent}}" hint-placeholder-val="{{ false }}">
+            <p style="margin: 0; color: #94a3b8;">No hay jugadas de este tipo.</p>
+          </sc-if>
+        </div>
+      </section>
+    </div>
+
+    <div style="display: flex; flex-wrap: wrap; gap: 18px; align-items: stretch;">
+      <sc-for list="{{visiblePlayers}}" as="vp" hint-placeholder-count="2">
+        <section style="flex: 1 1 360px; min-width: 0; background: #111a2e; border: 1px solid #1e293b; border-radius: 14px; padding: 18px; display: flex; flex-direction: column; gap: 12px;">
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <span style="width: 12px; height: 12px; border-radius: 999px; background: {{vp.color}};" aria-hidden="true"></span>
+            <h2 style="margin: 0; font-size: 16px;">#{{vp.num}} {{vp.name}}</h2>
+          </div>
+          <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px;">
+            <div>
+              <div style="font-size: 12px; font-weight: 700; color: #34d399; margin-bottom: 6px;">FORTALEZAS</div>
+              <ul style="margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; color: #cbd5e1;">
+                <sc-for list="{{vp.strengths}}" as="s" hint-placeholder-count="2"><li>{{s}}</li></sc-for>
+              </ul>
+            </div>
+            <div>
+              <div style="font-size: 12px; font-weight: 700; color: #fb923c; margin-bottom: 6px;">A MEJORAR</div>
+              <ul style="margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; color: #cbd5e1;">
+                <sc-for list="{{vp.improvements}}" as="s" hint-placeholder-count="2"><li>{{s}}</li></sc-for>
+              </ul>
+            </div>
+          </div>
+        </section>
+      </sc-for>
+      <section style="flex: 1 1 360px; min-width: 0; background: #0f172a; border: 1px dashed #334155; border-radius: 14px; padding: 18px; display: flex; flex-direction: column; gap: 10px;">
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" aria-hidden="true"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"></path><path d="M9 12l2 2 4-4"></path></svg>
+          <h2 style="margin: 0; font-size: 16px;">Notas de auditoría</h2>
+        </div>
+        <ul style="margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; color: #cbd5e1; font-size: 13px;">
+          <li>Solo se cuentan puntos si el zoom 2.5× muestra al jugador soltando el balón.</li>
+          <li>+3 en YT 33:50 descartado: lo anotó #12 (no seguido).</li>
+          <li>P4: ataque hacia la izquierda tras el cambio de aro.</li>
+        </ul>
+      </section>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1560}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { player: 'ALL', cat: 'ALL', playId: null };
+  }
+  renderVals() {
+    const PLAYERS = [
+      { num: '10', name: 'Jugador Demo', color: '#ffd23c', points: 14, assists: 4, created: 8, rebounds: 5, steals: 2, dist: 3400,
+        strengths: ['Tiro de esquina con buenos pies', 'Lectura del pase en transición'],
+        improvements: ['Bloquear antes de saltar al rebote', 'Volver más rápido en defensa'] },
+      { num: '7', name: 'Jugador Dos', color: '#38bdf8', points: 9, assists: 2, created: 4, rebounds: 3, steals: 1, dist: 2900,
+        strengths: ['Finaliza fuerte por la línea de fondo', 'Cortes sin balón'],
+        improvements: ['Pase picado ante dos defensores', 'Comunicar los bloqueos'] }
+    ];
+    const PLAYS = [
+      { id: 'p1', period: 'P2', yt: '12:34', category: 'TRIPLE', players: ['10'], title: 'Triple desde la esquina tras recibir el pase', tip: 'Buen balance; ten los pies listos antes de recibir.' },
+      { id: 'p2', period: 'P2', yt: '14:02', category: 'ASISTENCIA', players: ['10', '7'], title: 'Pase en transición para la bandeja de #7', tip: 'Levanta la cabeza antes de cruzar media cancha.' },
+      { id: 'p3', period: 'P2', yt: '15:47', category: 'REBOTE', players: ['10'], title: 'Rebote defensivo bajo presión', tip: 'Bloquea primero, salta después.' },
+      { id: 'p4', period: 'P2', yt: '17:20', category: 'DOBLE', players: ['7'], title: 'Bandeja por la línea de fondo', tip: 'Termina con la mano lejos del defensor.' },
+      { id: 'p5', period: 'P4', yt: '33:05', category: 'DEFENSA', players: ['10'], title: 'Robo en la línea de pase', tip: 'Anticipa con las manos activas, sin hacer falta.' },
+      { id: 'p6', period: 'P4', yt: '35:12', category: 'DOBLE', players: ['10'], title: 'Penetración y doble tras el bloqueo', tip: 'Pasa más pegado al hombro de quien bloquea.' },
+      { id: 'p7', period: 'P4', yt: '37:48', category: 'MEJORAR', players: ['7'], title: 'Pérdida en el contraataque', tip: 'Pase picado en vez de bombeado ante dos defensores.' },
+      { id: 'p8', period: 'P4', yt: '39:30', category: 'TRIPLE', players: ['7'], title: 'Triple frontal tras inversión de balón', tip: 'Buena mecánica; suelta un poco antes ante la ayuda.' }
+    ];
+    const CAT_COLORS = {
+      DOBLE: ['rgba(56,189,248,0.16)', '#38bdf8'],
+      TRIPLE: ['rgba(255,210,60,0.16)', '#ffd23c'],
+      ASISTENCIA: ['rgba(167,139,250,0.18)', '#c4b5fd'],
+      REBOTE: ['rgba(52,211,153,0.16)', '#34d399'],
+      DEFENSA: ['rgba(251,146,60,0.16)', '#fb923c'],
+      MEJORAR: ['rgba(248,113,113,0.16)', '#fca5a5']
+    };
+    const sel = this.state.player;
+    const cat = this.state.cat;
+    const colorOf = {};
+    PLAYERS.forEach((p) => { colorOf[p.num] = p.color; });
+
+    const chipStyle = (on) => on
+      ? { bg: '#38bdf8', fg: '#0b1120', bd: '#38bdf8' }
+      : { bg: '#1e293b', fg: '#f1f5f9', bd: '#334155' };
+
+    const chips = [{ key: 'ALL', label: 'Todos', hasDot: false, dot: '' }]
+      .concat(PLAYERS.map((p) => ({ key: p.num, label: '#' + p.num + ' ' + p.name, hasDot: true, dot: p.color })))
+      .map((c) => Object.assign({}, c, chipStyle(sel === c.key), {
+        pick: () => this.setState({ player: c.key, playId: null })
+      }));
+
+    const shown = sel === 'ALL' ? PLAYERS : PLAYERS.filter((p) => p.num === sel);
+    const sum = (k) => shown.reduce((a, p) => a + p[k], 0);
+    const kpis = [
+      { label: 'Puntos directos', value: String(sum('points')) },
+      { label: 'Asistencias verificadas', value: String(sum('assists')) },
+      { label: 'Puntos creados', value: String(sum('created')) },
+      { label: 'Rebotes clave', value: String(sum('rebounds')) },
+      { label: 'Robos y tapones', value: String(sum('steals')) },
+      { label: 'Distancia estimada', value: '~' + (sum('dist') / 1000).toFixed(1) + ' km' }
+    ];
+
+    const CATS = [
+      { key: 'ALL', label: 'Todas' },
+      { key: 'PTS', label: 'Puntos' },
+      { key: 'ASISTENCIA', label: 'Asistencias' },
+      { key: 'REBOTE', label: 'Rebotes' },
+      { key: 'DEFENSA', label: 'Defensa' },
+      { key: 'MEJORAR', label: 'A mejorar' }
+    ];
+    const cats = CATS.map((t) => Object.assign({}, t,
+      cat === t.key ? { bg: '#f1f5f9', fg: '#0b1120', bd: '#f1f5f9' } : { bg: 'transparent', fg: '#cbd5e1', bd: '#334155' },
+      { pick: () => this.setState({ cat: t.key, playId: null }) }));
+
+    const catOk = (p) => cat === 'ALL' || (cat === 'PTS' ? (p.category === 'DOBLE' || p.category === 'TRIPLE') : p.category === cat);
+    const filtered = PLAYS.filter((p) => (sel === 'ALL' || p.players.indexOf(sel) >= 0) && catOk(p));
+    let current = null;
+    filtered.forEach((p) => { if (p.id === this.state.playId) current = p; });
+    if (!current && filtered.length) current = filtered[0];
+
+    const decorate = (p) => {
+      const cc = CAT_COLORS[p.category];
+      const focus = sel !== 'ALL' && p.players.indexOf(sel) >= 0 ? sel : p.players[0];
+      return Object.assign({}, p, {
+        pillBg: cc[0], pillFg: cc[1],
+        playersLabel: p.players.map((n) => '#' + n).join(' · '),
+        arrowNum: focus, arrowColor: colorOf[focus] || '#ffd23c'
+      });
+    };
+
+    const plays = filtered.map((p) => {
+      const on = current && current.id === p.id;
+      return Object.assign(decorate(p), {
+        bg: on ? '#13203a' : '#0f172a',
+        bd: on ? '#38bdf8' : '#1e293b',
+        pick: () => this.setState({ playId: p.id })
+      });
+    });
+
+    return {
+      chips: chips,
+      kpis: kpis,
+      cats: cats,
+      plays: plays,
+      countLabel: filtered.length + (filtered.length === 1 ? ' jugada' : ' jugadas'),
+      hasCurrent: !!current,
+      noCurrent: !current,
+      cur: current ? decorate(current) : {},
+      visiblePlayers: shown
+    };
+  }
+}
+</script>
+</body>
+</html>

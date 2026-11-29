@@ -138,6 +138,7 @@ def test_scan_covers_every_storyboard_sheet_and_keeps_direction_per_batch(
             # Teams switch rims in the last batch (e.g. a full-game video).
             direction = "RIGHT" if batch < 3 else "LEFT"
             return {
+                "tracked_player_on_court": True,
                 "attack_direction": direction,
                 "scoreboard_increments_yt_sec": [batch * 300],
                 "notable_hustle_yt_sec": [],
@@ -160,8 +161,9 @@ def test_scan_covers_every_storyboard_sheet_and_keeps_direction_per_batch(
         lambda *a: None,
     )
 
-    assert [len(c) for c in scan_calls] == [6, 6, 2]
-    assert [p for c in scan_calls for p in c] == sheets
+    # Batches of 6 sheets advancing by 5 (one sheet of overlap) cover the whole period.
+    assert [len(c) for c in scan_calls] == [6, 6, 4]
+    assert {p for c in scan_calls for p in c} == set(sheets)
     assert audited == [(300, "RIGHT"), (600, "RIGHT"), (900, "LEFT")]
-    assert len(notes) == 3 and notes[-1].endswith("aro LEFT")
+    assert len(notes) == 3 and "aro LEFT" in notes[-1]
     assert plays == [] and len(stats) == 2

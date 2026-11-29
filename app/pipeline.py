@@ -347,7 +347,7 @@ def _gemini_generate_json(
 
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{model}:generateContent?key={api_key}"
+        f"{model}:generateContent"
     )
     payload = {
         "contents": [{"parts": parts}],
@@ -356,84 +356,29 @@ def _gemini_generate_json(
             "responseMimeType": "application/json",
         },
     }
-    resp = httpx.post(url, json=payload, timeout=180)
-    resp.raise_for_status()
+    resp = httpx.post(
+        url,
+        json=payload,
+        headers={"x-goog-api-key": api_key},
+        timeout=180,
+    )
+    try:
+        resp.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        detail = resp.text[:400]
+        if resp.status_code == 402:
+            raise RuntimeError(
+                f"Gemini API devolvió 402 Payment Required para {model}. "
+                "Verifica que estés usando una API key estándar de Google AI Studio (empieza con AIza...) "
+                "o que el proyecto tenga facturación/cuota activa. Detalle: " + detail
+            ) from exc
+        raise RuntimeError(
+            f"Error HTTP {resp.status_code} de Gemini API ({model}): {detail}"
+        ) from exc
     data = resp.json()
     text = data["candidates"][0]["content"]["parts"][0]["text"]
     cleaned = re.sub(r"^```json\s*|\s*```$", "", text.strip())
     return json.loads(cleaned)
-
-
-SCAN_SHEETS_PER_CALL = 6
-STORYBOARD_TILES_PER_SHEET = 20
-
-
-def _scan_period_batches(
-    settings: Settings,
-    request: AnalyzeGameRequest,
-    label: str,
-    yt_offset: float,
-    sheets: list[Path],
-    period_idx: int,
-    n_periods: int,
-    on_progress: ProgressCallback,
-    interval_sec: float = 3.0,
-) -> tuple[dict[int, str], list[str]]:
-    """Scan every storyboard sheet of a period in batches with the scan model.
-
-    Returns candidate YouTube seconds mapped to the rim attacked in their batch, plus
-    audit notes. Each batch keeps its own attack direction, so a full-game video that
-    switches rims at halftime is still zoomed on the correct side.
-    """
-    sheet_span = STORYBOARD_TILES_PER_SHEET * interval_sec
-    batches = [
-        sheets[i : i + SCAN_SHEETS_PER_CALL] for i in range(0, len(sheets), SCAN_SHEETS_PER_CALL)
-    ]
-    direction_by_sec: dict[int, str] = {}
-    spans: list[tuple[float, float, str]] = []
-
-    for b_idx, batch in enumerate(batches):
-        start = yt_offset + b_idx * SCAN_SHEETS_PER_CALL * sheet_span
-        end = start + len(batch) * sheet_span
-        pct = 45 + int(15 * ((period_idx - 1) + b_idx / len(batches)) / n_periods)
-        on_progress(
-            JobStage.AUDITING,
-            pct,
-            f"Detectando dirección de aro y canastas en {label} "
-            f"(YT {format_mmss(start)}–{format_mmss(end)})...",
-        )
-        prompt = (
-            f"Analyze these basketball storyboard contact sheets for period {label}, "
-            f"covering YouTube time {format_mmss(start)} to {format_mmss(end)}.\n"
-            f"Team on scoreboard: {request.team_name_on_scoreboard}.\n"
-            "Each tile is labeled with its YouTube timestamp (YT MM:SS).\n"
-            "Return JSON with keys:\n"
-            '  "attack_direction": "LEFT" or "RIGHT" (which rim the team attacks),\n'
-            '  "scoreboard_increments_yt_sec": [integer YouTube seconds when team score increases],\n'
-            '  "notable_hustle_yt_sec": [up to 3 integer YouTube seconds for key rebounds/steals/coachable mistakes].'
-        )
-        res = _gemini_generate_json(
-            settings.gemini_api_key, settings.gemini_scan_model, prompt, batch
-        )
-        direction = str(res.get("attack_direction", "RIGHT")).upper()
-        if direction not in {"LEFT", "RIGHT"}:
-            direction = "RIGHT"
-        spans.append((start, end, direction))
-        raw = list(res.get("scoreboard_increments_yt_sec", []) or []) + list(
-            res.get("notable_hustle_yt_sec", []) or []
-        )
-        for sec in raw:
-            if isinstance(sec, (int, float)) and not isinstance(sec, bool):
-                direction_by_sec.setdefault(int(sec), direction)
-
-    if len({d for _, _, d in spans}) <= 1:
-        notes = [f"{label}: equipo ataca aro {spans[0][2]}"] if spans else []
-    else:
-        notes = [
-            f"{label} (YT {format_mmss(a)}–{format_mmss(b)}): equipo ataca aro {d}"
-            for a, b, d in spans
-        ]
-    return direction_by_sec, notes
 
 
 def _norm_jersey(value: object) -> str | None:
@@ -552,21 +497,48 @@ def _audit_with_gemini(
         if not sheets:
             continue
 
-        direction_by_sec, scan_notes = _scan_period_batches(
-            settings,
-            request,
-            label,
-            float(pinfo["yt_offset"]),
-            sheets,
-            idx,
-            len(period_videos),
-            on_progress,
+        on_progress(
+            JobStage.AUDITING,
+            45 + int(15 * (idx - 1) / len(period_videos)),
+            f"Detectando dirección de aro y canastas en {label}...",
         )
-        audit_notes.extend(scan_notes)
-        candidate_secs = sorted(direction_by_sec)
+        candidates_by_sec: dict[int, str] = {}
+        batch_starts = range(0, max(1, len(sheets) - 1), 5)
+        total_batches = len(batch_starts)
+        for b_num, b_start in enumerate(batch_starts, start=1):
+            batch = sheets[b_start : b_start + 6]
+            stage1_prompt = (
+                f"Analyze these basketball storyboard contact sheets for period {label} "
+                f"(batch {b_num}/{total_batches}).\n"
+                f"Team on scoreboard: {request.team_name_on_scoreboard}.\n"
+                f"Tracked players:\n{roster_desc}\n\n"
+                "Return JSON with keys:\n"
+                '  "tracked_player_on_court": true or false (whether any tracked player is visibly on court in this batch),\n'
+                '  "attack_direction": "LEFT" or "RIGHT" (which rim the team attacks in these frames),\n'
+                '  "scoreboard_increments_yt_sec": [integer YouTube seconds when team score increases],\n'
+                '  "notable_hustle_yt_sec": [up to 3 integer YouTube seconds for key rebounds/steals/coachable mistakes].'
+            )
+            stage1 = _gemini_generate_json(
+                settings.gemini_api_key, settings.gemini_scan_model, stage1_prompt, batch
+            )
+            direction = str(stage1.get("attack_direction", "RIGHT")).upper()
+            if direction not in {"LEFT", "RIGHT"}:
+                direction = "RIGHT"
+            on_court = bool(stage1.get("tracked_player_on_court", True))
+            audit_notes.append(
+                f"{label} (lote {b_num}/{total_batches}): aro {direction}, en cancha={on_court}"
+            )
+            if not on_court:
+                continue
 
-        for c_idx, yt_sec in enumerate(candidate_secs, start=1):
-            direction = direction_by_sec[yt_sec]
+            for s in (
+                stage1.get("scoreboard_increments_yt_sec", [])
+                + stage1.get("notable_hustle_yt_sec", [])
+            ):
+                if isinstance(s, (int, float)):
+                    candidates_by_sec.setdefault(int(s), direction)
+
+        for c_idx, (yt_sec, direction) in enumerate(sorted(candidates_by_sec.items()), start=1):
             zoom_path = zoom_dir / f"{label}_{yt_sec}.jpg"
             build_zoom_grid(pinfo["path"], pinfo["yt_offset"], yt_sec, direction, zoom_path)
 
