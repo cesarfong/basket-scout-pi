@@ -327,6 +327,30 @@ def prepare_period_videos(
             snapshot.unlink(missing_ok=True)
         return outputs
 
+    yt_id = extract_youtube_id(source) or "youtube"
+    cache_dir = job_dir.parent.parent / "cache" / "youtube" / yt_id
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    # If every requested period is already cached from an earlier job, skip YouTube completely.
+    cached_outputs: list[dict] = []
+    for p in periods:
+        local_mp4 = dl_dir / f"{p.label}_{p.start_sec}_{p.end_sec}.mp4"
+        cached_mp4 = cache_dir / f"{p.start_sec}_{p.end_sec}.mp4"
+        hit = (
+            local_mp4
+            if local_mp4.is_file() and local_mp4.stat().st_size > 1_000_000
+            else cached_mp4
+            if cached_mp4.is_file() and cached_mp4.stat().st_size > 1_000_000
+            else None
+        )
+        if not hit:
+            cached_outputs = []
+            break
+        cached_outputs.append({"label": p.label, "path": hit, "yt_offset": float(p.start_sec)})
+    if cached_outputs:
+        on_progress(JobStage.DOWNLOADING, 25, "Video reutilizado desde caché local (sin re-descarga).")
+        return cached_outputs
+
     on_progress(JobStage.DOWNLOADING, 8, "Obteniendo manifiesto HLS 720p de YouTube...")
     import yt_dlp
 
@@ -348,8 +372,12 @@ def prepare_period_videos(
 
     for idx, p in enumerate(periods, start=1):
         out_mp4 = dl_dir / f"{p.label}_{p.start_sec}_{p.end_sec}.mp4"
+        cached_mp4 = cache_dir / f"{p.start_sec}_{p.end_sec}.mp4"
         if out_mp4.is_file() and out_mp4.stat().st_size > 1_000_000:
             outputs.append({"label": p.label, "path": out_mp4, "yt_offset": float(p.start_sec)})
+            continue
+        if cached_mp4.is_file() and cached_mp4.stat().st_size > 1_000_000:
+            outputs.append({"label": p.label, "path": cached_mp4, "yt_offset": float(p.start_sec)})
             continue
 
         on_progress(
@@ -364,11 +392,11 @@ def prepare_period_videos(
         if a_segs:
             _download_segments(a_segs, p.start_sec, p.end_sec, a_ts)
             cmd.extend(["-i", str(a_ts), "-map", "0:v:0", "-map", "1:a:0"])
-        cmd.extend(["-c", "copy", "-movflags", "+faststart", str(out_mp4)])
+        cmd.extend(["-c", "copy", "-movflags", "+faststart", str(cached_mp4)])
         _ffmpeg(cmd)
         v_ts.unlink(missing_ok=True)
         a_ts.unlink(missing_ok=True)
-        outputs.append({"label": p.label, "path": out_mp4, "yt_offset": offset})
+        outputs.append({"label": p.label, "path": cached_mp4, "yt_offset": offset})
 
     return outputs
 
