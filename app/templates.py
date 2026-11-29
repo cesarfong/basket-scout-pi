@@ -10,6 +10,7 @@ import html
 import json
 from datetime import datetime
 from typing import Any
+from urllib.parse import quote
 
 from app.models import JobStage, JobState, default_sample_player
 
@@ -110,6 +111,10 @@ _ICON_CHECK = (
 _JS_HELPERS = r"""
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => (
   {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const safeColor = (s) => /^#[0-9a-f]{6}$/i.test(s) ? s : "#ffd23c";
+const webFetch = (url, options) => fetch(WEB_PREFIX + url, {
+  ...options, headers: {...options.headers, "X-CSRF-Token": document.querySelector('meta[name="csrf-token"]').content}
+});
 function relTime(iso) {
   const d = new Date(iso);
   if (isNaN(d)) return "";
@@ -156,7 +161,8 @@ def _fmt_date(iso: str) -> str:
         return iso
 
 
-def _page(title: str, body: str, *, nav: str, script: str = "", head_extra: str = "", mcp_url: str = "") -> str:
+def _page(title: str, body: str, *, nav: str, script: str = "", head_extra: str = "",
+          mcp_url: str = "", prefix: str = "", csrf: str = "", nonce: str = "") -> str:
     mcp_html = ""
     if mcp_url:
         mcp_html = (
@@ -168,10 +174,18 @@ def _page(title: str, body: str, *, nav: str, script: str = "", head_extra: str 
         )
     nav_new = ' class="on"' if nav == "new" else ""
     nav_games = ' class="on"' if nav == "games" else ""
+    root = _e(prefix) + "/"
+    logout = (
+        f'<form method="post" action="{root}logout">'
+        f'<input type="hidden" name="csrf" value="{_e(csrf)}">'
+        '<button class="btn" type="submit">Cerrar sesión</button></form>'
+        if csrf else ""
+    )
     return f"""<!DOCTYPE html>
 <html lang="es">
 <head>
   <meta charset="utf-8" />
+  <meta name="csrf-token" content="{_e(csrf)}">
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>{_e(title)}</title>
   {_FONTS}
@@ -181,22 +195,36 @@ def _page(title: str, body: str, *, nav: str, script: str = "", head_extra: str 
 <body>
   <header class="topbar">
     <div class="topbar-in">
-      <a class="brand display" href="/">{_BALL_SVG}<span>BASKET SCOUT</span></a>
+      <a class="brand display" href="{root}">{_BALL_SVG}<span>BASKET SCOUT</span></a>
       <nav class="nav" aria-label="Principal">
-        <a href="/"{nav_new}>Nuevo análisis</a>
-        <a href="/#partidos"{nav_games}>Partidos</a>
+        <a href="{root}"{nav_new}>Nuevo análisis</a>
+        <a href="{root}#partidos"{nav_games}>Partidos</a>
       </nav>
       {mcp_html}
+      {logout}
     </div>
   </header>
   {body}
-  <script>
+  <script nonce="{_e(nonce)}">
+const WEB_PREFIX = {_script_json(prefix)};
 {_JS_HELPERS}
 document.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", () => copyText(b.dataset.copy, b)));
 {script}
   </script>
 </body>
 </html>"""
+
+
+def render_login(prefix: str, csrf: str, next_page: str = "/") -> str:
+    return f"""<!doctype html><html lang="es"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Iniciar sesión — Basket Scout</title><style>{_BASE_CSS}</style>
+<main class="wrap"><form class="panel stack" method="post" action="{_e(prefix)}/login">
+<h1>Basket Scout</h1><label>Credencial web
+<input type="password" name="secret" autocomplete="current-password" required></label>
+<input type="hidden" name="csrf" value="{_e(csrf)}">
+<input type="hidden" name="next" value="{_e(next_page)}">
+<button type="submit" class="btn btn-primary">Entrar</button></form></main></html>"""
 
 
 # --------------------------------------------------------------------------- home
@@ -266,7 +294,7 @@ function renderPlayers() {
   $("playerCount").textContent = players.length + (players.length === 1 ? " jugador" : " jugadores");
   $("playerList").innerHTML = players.map((p, i) => `
     <div class="player-card">
-      <div class="jersey display" style="border-color:${esc(p.arrow_color)};color:${esc(p.arrow_color)}">#${esc(p.number)}</div>
+      <div class="jersey display" style="border-color:${safeColor(p.arrow_color)};color:${safeColor(p.arrow_color)}">#${esc(p.number)}</div>
       <div style="flex-grow:1;min-width:0">
         <div style="font-weight:600">${esc(p.name)} <span class="muted" style="font-weight:400">· ${esc(p.position)} · ${esc(p.team)}</span></div>
         <div class="chips">
@@ -374,6 +402,8 @@ $("addPeriod").addEventListener("click", () => {
 
 // ---- source preview
 const YT_RE = /(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([A-Za-z0-9_-]{11})/;
+$("previewImg").addEventListener("load", (e) => { e.target.style.visibility = "visible"; });
+$("previewImg").addEventListener("error", (e) => { e.target.style.visibility = "hidden"; });
 function updatePreview() {
   const m = $("source").value.match(YT_RE);
   $("preview").classList.toggle("hidden", !m);
@@ -392,9 +422,9 @@ function showError(msg) { $("formError").textContent = msg; $("formError").class
 async function postGame(payload, btn) {
   btn.disabled = true;
   try {
-    const res = await fetch("/api/games", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)});
+    const res = await webFetch("/web/games", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)});
     const data = await res.json().catch(() => ({}));
-    if (res.ok && data.job_id) { window.location.href = "/games/" + data.job_id; return; }
+    if (res.ok && data.job_id) { window.location.href = WEB_PREFIX + "/games/" + encodeURIComponent(data.job_id); return; }
     showError("No se pudo iniciar el análisis. Revisa los datos e inténtalo de nuevo.");
   } catch (e) {
     showError("No hay conexión con el servidor de Basket Scout.");
@@ -435,8 +465,8 @@ document.querySelectorAll("[data-retry]").forEach((b) => b.addEventListener("cli
 async function jobAction(btn, url, method, failMsg) {
   btn.disabled = true;
   try {
-    const res = await fetch(url, {method});
-    if (res.ok) { window.location.href = "/#partidos"; window.location.reload(); return; }
+    const res = await webFetch(url, {method});
+    if (res.ok) { window.location.href = WEB_PREFIX + "/#partidos"; window.location.reload(); return; }
     const data = await res.json().catch(() => ({}));
     alert(data.detail || failMsg);
   } catch (e) {
@@ -446,11 +476,11 @@ async function jobAction(btn, url, method, failMsg) {
 }
 document.querySelectorAll("[data-cancel]").forEach((b) => b.addEventListener("click", () => {
   if (confirm("¿Cancelar el análisis de «" + b.dataset.title + "»?"))
-    jobAction(b, "/api/games/" + b.dataset.cancel + "/cancel", "POST", "No se pudo cancelar el análisis.");
+    jobAction(b, "/web/games/" + encodeURIComponent(b.dataset.cancel) + "/cancel", "POST", "No se pudo cancelar el análisis.");
 }));
 document.querySelectorAll("[data-delete]").forEach((b) => b.addEventListener("click", () => {
   if (confirm("¿Eliminar «" + b.dataset.title + "» con sus clips? No se puede deshacer."))
-    jobAction(b, "/api/games/" + b.dataset.delete, "DELETE", "No se pudo eliminar el partido.");
+    jobAction(b, "/web/games/" + encodeURIComponent(b.dataset.delete), "DELETE", "No se pudo eliminar el partido.");
 }));
 $("jobSearch") && $("jobSearch").addEventListener("input", (e) => {
   const q = e.target.value.trim().toLowerCase();
@@ -491,13 +521,14 @@ _STAGE_LABELS = {
 _STOPPED_STAGES = {JobStage.FAILED, JobStage.CANCELLED}
 
 
-def _job_card(job: JobState, queue_pos: int | None) -> str:
+def _job_card(job: JobState, queue_pos: int | None, prefix: str) -> str:
     players_text = ", ".join(f"#{p.number} {p.name}" for p in job.request.players)
     team = job.request.team_name_on_scoreboard
     search = f"{job.title} {team} {players_text}".lower()
     when = f'<time data-rel datetime="{_e(job.created_at)}">{_e(_fmt_date(job.created_at))}</time>'
     meta = f'<span class="small muted">{_e(team)} · {_e(players_text)} · {when}</span>'
     jid = _e(job.job_id)
+    url_id = quote(job.job_id, safe="")
     label = _STAGE_LABELS.get(job.stage, job.stage.value.upper())
 
     def action(attr: str, text: str, style: str = "") -> str:
@@ -506,7 +537,7 @@ def _job_card(job: JobState, queue_pos: int | None) -> str:
             f'{attr}="{jid}" data-title="{_e(job.title)}">{text}</button>'
         )
 
-    edit = f'<a class="small" style="font-weight:600;text-decoration:none" href="/?from={jid}">Editar</a>'
+    edit = f'<a class="small" style="font-weight:600;text-decoration:none" href="{_e(prefix)}/?from={url_id}">Editar</a>'
     delete = action("data-delete", "Eliminar", "color:var(--err)")
     card_class = "job-card"
 
@@ -538,19 +569,20 @@ def _job_card(job: JobState, queue_pos: int | None) -> str:
 
     return (
         f'<div class="{card_class}" data-search="{_e(search)}"><div class="job-top">'
-        f'<a href="/games/{jid}" style="color:var(--text);font-weight:700;text-decoration:none">{_e(job.title)}</a>'
+        f'<a href="{_e(prefix)}/games/{url_id}" style="color:var(--text);font-weight:700;text-decoration:none">{_e(job.title)}</a>'
         f'<span class="badge {badge}">{label}</span></div>{detail}{meta}'
         f'<div class="job-actions">{"".join(actions)}</div></div>'
     )
 
 
 def render_home_page(
-    jobs: list[JobState], public_base_url: str, prefill: JobState | None = None
+    jobs: list[JobState], public_base_url: str, prefill: JobState | None = None,
+    *, prefix: str = "", csrf: str = "", nonce: str = ""
 ) -> str:
     """Render the home page with the game form (optionally pre-filled from a past job) and history."""
     queued = sorted((j for j in jobs if j.stage == JobStage.QUEUED), key=lambda j: j.created_at)
     queue_pos = {j.job_id: i for i, j in enumerate(queued, start=1)}
-    cards = "\n".join(_job_card(j, queue_pos.get(j.job_id)) for j in jobs)
+    cards = "\n".join(_job_card(j, queue_pos.get(j.job_id), prefix) for j in jobs)
     if not cards:
         cards = '<p class="muted" style="margin:0">Aún no hay partidos. Envía el primero aquí o desde Claude con <code>analyze_game</code>.</p>'
     search_html = (
@@ -568,7 +600,7 @@ def render_home_page(
     prefill_note = (
         f'<p class="small soft" style="margin:0 0 14px;padding:10px 14px;border:1px solid var(--accent);border-radius:10px">'
         f"Datos cargados de <strong>{_e(prefill.title)}</strong>. Revísalos y vuelve a analizar. "
-        '<a href="/">Empezar en blanco</a></p>'
+        f'<a href="{_e(prefix)}/">Empezar en blanco</a></p>'
         if prefill
         else ""
     )
@@ -590,7 +622,7 @@ def render_home_page(
           <button type="button" id="pasteSource" class="btn">Pegar</button>
         </div>
         <div id="preview" class="preview hidden">
-          <img id="previewImg" alt="" src="data:," width="96" height="54" onerror="this.style.visibility='hidden'" onload="this.style.visibility='visible'">
+          <img id="previewImg" alt="" src="data:," width="96" height="54">
           <div style="display:flex;flex-direction:column;gap:2px"><span style="font-weight:600">Video de YouTube</span><span id="previewId" class="small muted"></span></div>
         </div>
         <div class="grid3" style="margin-top:14px">
@@ -671,6 +703,7 @@ def render_home_page(
         body,
         nav="new",
         head_extra=_HOME_CSS,
+        prefix=prefix, csrf=csrf, nonce=nonce,
         mcp_url=f"{public_base_url}/mcp",
         script=_HOME_JS.replace("__DATA__", _script_json(data)),
     )
@@ -716,7 +749,7 @@ def _failed_step_index(pct: int) -> int:
     return 3
 
 
-def _render_progress_page(job: JobState) -> str:
+def _render_progress_page(job: JobState, prefix: str, csrf: str, nonce: str) -> str:
     failed = job.stage in _STOPPED_STAGES
     if failed:
         current = _failed_step_index(job.progress_pct)
@@ -760,8 +793,8 @@ def _render_progress_page(job: JobState) -> str:
             f'<div class="form-error" role="alert"><strong>Error:</strong> {_e(job.error or job.message)}</div>'
             '<div style="display:flex;gap:8px;flex-wrap:wrap">'
             '<button type="button" id="retryBtn" class="btn btn-primary">Reintentar</button>'
-            f'<a class="btn" href="/?from={_e(job.job_id)}">Editar datos y reanalizar</a>'
-            '<a class="btn" href="/">Volver al inicio</a></div>'
+            f'<a class="btn" href="{_e(prefix)}/?from={quote(job.job_id, safe="")}">Editar datos y reanalizar</a>'
+            f'<a class="btn" href="{_e(prefix)}/">Volver al inicio</a></div>'
         )
     live = "" if failed or job.stage == JobStage.COMPLETED else (
         '<span class="small muted" style="display:inline-flex;align-items:center;gap:8px;background:var(--card);'
@@ -772,7 +805,7 @@ def _render_progress_page(job: JobState) -> str:
     base = job.request.model_dump()
     body = f"""
 <main class="wrap">
-  <a href="/" class="small" style="text-decoration:none">← Todos los partidos</a>
+  <a href="{_e(prefix)}/" class="small" style="text-decoration:none">← Todos los partidos</a>
   <div style="display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px;margin:8px 0 22px">
     <div style="flex-grow:1;min-width:0">
       <h1 class="display">{_e(job.title)}</h1>
@@ -814,15 +847,16 @@ def _render_progress_page(job: JobState) -> str:
             f"const REQ = {_script_json(base)};\n"
             'document.getElementById("retryBtn").addEventListener("click", async (e) => {\n'
             "  e.target.disabled = true;\n"
-            '  const res = await fetch("/api/games", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(REQ)});\n'
+            '  const res = await webFetch("/web/games", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(REQ)});\n'
             "  const data = await res.json().catch(() => ({}));\n"
-            '  if (data.job_id) window.location.href = "/games/" + data.job_id; else e.target.disabled = false;\n'
+            '  if (res.ok && data.job_id) window.location.href = WEB_PREFIX + "/games/" + encodeURIComponent(data.job_id); else e.target.disabled = false;\n'
             "});"
         )
     elif job.stage != JobStage.COMPLETED:
         script = "setTimeout(() => location.reload(), 4000);"
 
-    return _page(f"{job.title} — Progreso", body, nav="games", head_extra=_PROGRESS_CSS, script=script)
+    return _page(f"{job.title} — Progreso", body, nav="games", head_extra=_PROGRESS_CSS,
+                 script=script, prefix=prefix, csrf=csrf, nonce=nonce)
 
 
 # --------------------------------------------------------------------------- dashboard
@@ -873,7 +907,7 @@ const CAT = {
   MEJORAR: ["rgba(248,113,113,.16)", "#fca5a5"],
 };
 const CAT_FILTERS = [["ALL", "Todas"], ["PTS", "Puntos"], ["ASISTENCIA", "Asistencias"], ["REBOTE", "Rebotes"], ["DEFENSA", "Defensa"], ["MEJORAR", "A mejorar"]];
-const media = (f, dl) => "/media/" + encodeURIComponent(D.jobId) + "/" + encodeURIComponent(f) + (dl ? "?download=1" : "");
+const media = (f, dl) => WEB_PREFIX + "/media/" + encodeURIComponent(D.jobId) + "/" + encodeURIComponent(f) + (dl ? "?download=1" : "");
 const $ = (id) => document.getElementById(id);
 let selPlayer = "ALL", selCat = "ALL", currentId = null;
 
@@ -891,7 +925,7 @@ function renderChips() {
   const chips = [["ALL", "Todos", null]].concat(S.player_stats.map((s) => [s.number, "#" + s.number + " " + s.name, D.colors[s.number] || "#ffd23c"]));
   $("playerChips").innerHTML = chips.map(([k, label, color]) =>
     `<button type="button" class="pchip" data-player="${esc(k)}" aria-pressed="${selPlayer === k}">` +
-    (color ? `<span class="dot" style="width:10px;height:10px;background:${esc(color)}" aria-hidden="true"></span>` : "") +
+    (color ? `<span class="dot" style="width:10px;height:10px;background:${safeColor(color)}" aria-hidden="true"></span>` : "") +
     `${esc(label)}</button>`).join("");
   $("playerChips").classList.toggle("hidden", S.player_stats.length < 2);
 }
@@ -934,7 +968,7 @@ function showCurrent(autoplay) {
   const c = CAT[p.category] || CAT.DOBLE;
   const yt = S.youtube_id
     ? `<a class="btn" target="_blank" rel="noopener" href="https://www.youtube.com/watch?v=${encodeURIComponent(S.youtube_id)}&t=${Number(p.yt_sec)}s">▶ YouTube ${esc(p.yt_timestamp)}</a>` : "";
-  const dl = p.clip_filename ? `<a class="btn" href="${media(p.clip_filename, true)}">Descargar clip</a>` : "";
+  const dl = p.clip_filename ? `<a class="btn" href="${esc(media(p.clip_filename, true))}">Descargar clip</a>` : "";
   $("nowPlaying").innerHTML = `
     <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px">
       <div style="flex-grow:1;min-width:0;display:flex;flex-direction:column;gap:4px">
@@ -957,7 +991,7 @@ function renderProfiles() {
     : '<p class="small muted" style="margin:0">Sin datos.</p>';
   $("profiles").innerHTML = st.map((s) => `
     <section class="panel stack" style="flex:1 1 340px;min-width:0">
-      <div style="display:flex;align-items:center;gap:10px"><span class="dot" style="width:12px;height:12px;background:${esc(D.colors[s.number] || "#ffd23c")}"></span><h2 style="font-size:16px">#${esc(s.number)} ${esc(s.name)}</h2></div>
+      <div style="display:flex;align-items:center;gap:10px"><span class="dot" style="width:12px;height:12px;background:${safeColor(D.colors[s.number])}"></span><h2 style="font-size:16px">#${esc(s.number)} ${esc(s.name)}</h2></div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px">
         <div><div class="small" style="font-weight:700;color:var(--ok);margin-bottom:6px">FORTALEZAS</div>${list(s.strengths)}</div>
         <div><div class="small" style="font-weight:700;color:#fb923c;margin-bottom:6px">A MEJORAR</div>${list(s.improvements)}</div>
@@ -992,10 +1026,10 @@ renderNotes();
 """
 
 
-def render_game_dashboard(job: JobState) -> str:
+def render_game_dashboard(job: JobState, *, prefix: str = "", csrf: str = "", nonce: str = "") -> str:
     """Render the progress page, or the interactive multi-player dashboard once completed."""
     if not job.summary:
-        return _render_progress_page(job)
+        return _render_progress_page(job, prefix, csrf, nonce)
 
     summary = job.summary
     colors = {p.number: p.arrow_color for p in job.request.players}
@@ -1005,7 +1039,7 @@ def render_game_dashboard(job: JobState) -> str:
     master_btn = ""
     mobile_dl = ""
     if summary.master_video_filename:
-        href = f"/media/{_e(job.job_id)}/{_e(summary.master_video_filename)}?download=1"
+        href = f"{_e(prefix)}/media/{quote(job.job_id, safe='')}/{quote(summary.master_video_filename, safe='')}?download=1"
         master_btn = f'<a class="btn btn-primary" href="{href}">{_ICON_DOWNLOAD}Descargar resumen MP4</a>'
         mobile_dl = (
             f'<div class="mobile-dl"><a class="btn btn-primary" href="{href}">{_ICON_DOWNLOAD}'
@@ -1015,7 +1049,7 @@ def render_game_dashboard(job: JobState) -> str:
     body = f"""
 <main class="wrap stack" style="gap:18px">
   <div>
-    <a href="/" class="small" style="text-decoration:none">← Todos los partidos</a>
+    <a href="{_e(prefix)}/" class="small" style="text-decoration:none">← Todos los partidos</a>
     <div style="display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px;margin-top:6px">
       <div style="flex-grow:1;min-width:0">
         <h1 class="display">{_e(summary.title)}</h1>
@@ -1024,7 +1058,7 @@ def render_game_dashboard(job: JobState) -> str:
       </div>
       <div class="head-actions" style="display:flex;flex-wrap:wrap;gap:8px">
         <button type="button" id="copyLink" class="btn">{_ICON_LINK}Copiar link</button>
-        <a class="btn" href="/?from={_e(job.job_id)}">Reanalizar</a>
+        <a class="btn" href="{_e(prefix)}/?from={quote(job.job_id, safe="")}">Reanalizar</a>
         {master_btn}
       </div>
     </div>
@@ -1069,5 +1103,6 @@ def render_game_dashboard(job: JobState) -> str:
         body,
         nav="games",
         head_extra=_DASH_CSS,
+        prefix=prefix, csrf=csrf, nonce=nonce,
         script=_DASH_JS.replace("__DATA__", _script_json(data)),
     )

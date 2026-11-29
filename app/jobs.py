@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import shutil
 import threading
 import uuid
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
 from app.config import Settings
 from app.models import AnalyzeGameRequest, GameSummary, JobStage, JobState
-from app.pipeline import run_full_pipeline
+from app.pipeline import JobSourceError as JobSourceError
+from app.pipeline import cancellation_scope, run_full_pipeline, validate_request_source
 
 ACTIVE_STAGES = {
     JobStage.QUEUED,
@@ -33,6 +36,10 @@ class JobBusyError(Exception):
     """The job's worker thread is still running, so its files cannot be removed yet."""
 
 
+class JobCapacityError(Exception):
+    """One analysis is running and both waiting slots are occupied."""
+
+
 class JobManager:
     """Manages queued, running, and completed basketball analysis jobs on disk."""
 
@@ -40,10 +47,12 @@ class JobManager:
         self.settings = settings
         self.jobs_root: Path = settings.data_dir / "jobs"
         self.jobs_root.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="scout")
-        self._cancelled: set[str] = set()
-        self._working: set[str] = set()
+        self._pending: deque[tuple[str, AnalyzeGameRequest]] = deque()
+        self._scheduled = False
+        self._active: str | None = None
+        self._stop = threading.Event()
 
     def _status_path(self, job_id: str) -> Path:
         return self.jobs_root / job_id / "status.json"
@@ -52,25 +61,29 @@ class JobManager:
         """Persist job state atomically to JSON."""
         state.updated_at = datetime.now(timezone.utc).isoformat()
         path = self._status_path(state.job_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         with self._lock:
+            path.parent.mkdir(parents=True, exist_ok=True)
             tmp.write_text(state.model_dump_json(indent=2), encoding="utf-8")
             tmp.replace(path)
 
     def get_job(self, job_id: str) -> JobState | None:
         """Load a single job state by ID."""
-        path = self._status_path(job_id)
-        if not path.is_file():
+        if not _JOB_ID_RE.fullmatch(job_id):
             return None
-        return JobState.model_validate_json(path.read_text(encoding="utf-8"))
+        path = self._status_path(job_id)
+        with self._lock:
+            if not path.is_file():
+                return None
+            return JobState.model_validate_json(path.read_text(encoding="utf-8"))
 
     def list_jobs(self) -> list[JobState]:
         """Return all jobs sorted newest-first."""
         jobs: list[JobState] = []
         for path in self.jobs_root.glob("*/status.json"):
             try:
-                jobs.append(JobState.model_validate_json(path.read_text(encoding="utf-8")))
+                if state := self.get_job(path.parent.name):
+                    jobs.append(state)
             except Exception:
                 continue
         jobs.sort(key=lambda j: j.created_at, reverse=True)
@@ -85,78 +98,105 @@ class JobManager:
             source=request.source,
             request=request,
         )
-        self.save_job(state)
-        self._executor.submit(self._run_job, job_id, request)
+        validate_request_source(request, self.settings)
+        with self._lock:
+            if len(self._pending) + int(self._active is not None) >= 3:
+                raise JobCapacityError("Ya hay un análisis en curso y dos en espera.")
+            job_dir = self.jobs_root / job_id
+            job_dir.mkdir()
+            try:
+                self.save_job(state)
+                self._pending.append((job_id, request.model_copy(deep=True)))
+                if not self._scheduled:
+                    self._executor.submit(self._drain)
+                    self._scheduled = True
+            except Exception:
+                if self._pending and self._pending[-1][0] == job_id:
+                    self._pending.pop()
+                shutil.rmtree(job_dir)
+                raise
         return state
 
-    def _mark_cancelled(self, job_id: str) -> JobState | None:
-        state = self.get_job(job_id)
-        if state:
-            state.stage = JobStage.CANCELLED
-            state.error = CANCEL_MESSAGE
-            state.message = CANCEL_MESSAGE
-            self.save_job(state)
-        return state
+    def _drain(self) -> None:
+        while True:
+            with self._lock:
+                if not self._pending:
+                    self._scheduled = False
+                    return
+                job_id, request = self._pending.popleft()
+                self._active = job_id
+            try:
+                self._run_job(job_id, request)
+            except Exception:
+                logging.getLogger(__name__).exception("Error persisting analysis %s", job_id)
 
     def cancel(self, job_id: str) -> JobState | None:
         """Cancel a queued or running job. The worker stops at its next progress update."""
-        state = self.get_job(job_id)
-        if not state or state.stage not in ACTIVE_STAGES:
+        with self._lock:
+            state = self.get_job(job_id)
+            if not state or state.stage not in ACTIVE_STAGES:
+                return state
+            state.stage = JobStage.CANCELLED
+            state.error = state.message = CANCEL_MESSAGE
+            self.save_job(state)
+            if job_id == self._active:
+                self._stop.set()
+            else:
+                self._pending = deque(pair for pair in self._pending if pair[0] != job_id)
             return state
-        self._cancelled.add(job_id)
-        return self._mark_cancelled(job_id)
 
     def delete(self, job_id: str) -> bool:
         """Remove a finished, failed, or cancelled job and all of its files."""
-        if not _JOB_ID_RE.fullmatch(job_id) or not self._status_path(job_id).is_file():
-            return False
-        state = self.get_job(job_id)
-        if job_id in self._working or (state and state.stage in ACTIVE_STAGES):
-            raise JobBusyError(job_id)
-        shutil.rmtree(self.jobs_root / job_id)
-        self._cancelled.discard(job_id)
-        return True
+        with self._lock:
+            if not _JOB_ID_RE.fullmatch(job_id) or not self._status_path(job_id).is_file():
+                return False
+            state = self.get_job(job_id)
+            if job_id == self._active or (state and state.stage in ACTIVE_STAGES):
+                raise JobBusyError(job_id)
+            shutil.rmtree(self.jobs_root / job_id)
+            return True
 
     def _run_job(self, job_id: str, request: AnalyzeGameRequest) -> None:
-        def on_progress(stage: JobStage, pct: int, message: str) -> None:
-            if job_id in self._cancelled:
+        def check_cancelled() -> None:
+            if self._stop.is_set():
                 raise JobCancelled(job_id)
-            current = self.get_job(job_id)
-            if not current:
-                return
-            current.stage = stage
-            current.progress_pct = pct
-            current.message = message
-            self.save_job(current)
 
-        self._working.add(job_id)
+        def on_progress(stage: JobStage, pct: int, message: str) -> None:
+            with self._lock:
+                check_cancelled()
+                current = self.get_job(job_id)
+                if current:
+                    current.stage = stage
+                    current.progress_pct = pct
+                    current.message = message
+                    self.save_job(current)
+
+        with self._lock:
+            self._active = job_id
         try:
-            if job_id in self._cancelled:
-                raise JobCancelled(job_id)
-            summary: GameSummary = run_full_pipeline(
-                job_id, request, self.settings, on_progress
-            )
-            if job_id in self._cancelled:
-                raise JobCancelled(job_id)
-            current = self.get_job(job_id)
-            if current:
-                current.stage = JobStage.COMPLETED
-                current.progress_pct = 100
-                current.message = "Análisis completado y clips listos."
-                current.summary = summary
-                self.save_job(current)
+            check_cancelled()
+            with cancellation_scope(check_cancelled):
+                summary: GameSummary = run_full_pipeline(job_id, request, self.settings, on_progress)
+            with self._lock:
+                check_cancelled()
+                current = self.get_job(job_id)
+                if current:
+                    current.stage = JobStage.COMPLETED
+                    current.progress_pct = 100
+                    current.message = "Análisis completado y clips listos."
+                    current.summary = summary
+                    self.save_job(current)
         except JobCancelled:
-            # Re-assert: a progress update may have raced with the cancel request.
-            self._mark_cancelled(job_id)
+            pass  # cancel() already persisted the terminal state.
         except Exception as exc:
-            if job_id in self._cancelled:
-                self._mark_cancelled(job_id)
-                return
-            current = self.get_job(job_id)
-            if current:
-                current.stage = JobStage.FAILED
-                current.error = str(exc)
-                current.message = f"Error: {exc}"
-                self.save_job(current)
+            with self._lock:
+                current = self.get_job(job_id)
+                if current and not self._stop.is_set():
+                    current.stage = JobStage.FAILED
+                    current.error = str(exc)
+                    current.message = f"Error: {exc}"
+                    self.save_job(current)
         finally:
-            self._working.discard(job_id)
+            with self._lock:
+                self._active = None
+                self._stop.clear()

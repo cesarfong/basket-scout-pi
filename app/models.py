@@ -67,7 +67,7 @@ class PeriodRange(BaseModel):
 class AnalyzeGameRequest(BaseModel):
     """Input payload to start a basketball game analysis job."""
 
-    source: str = Field(..., description="YouTube URL or local MP4 file path")
+    source: str = Field(..., description="HTTPS YouTube video URL, or an MP4 inside LOCAL_MEDIA_DIR")
     title: str = Field(default="Partido de Basketball", description="Game title")
     players: list[PlayerProfile] = Field(
         default_factory=lambda: [default_sample_player()],

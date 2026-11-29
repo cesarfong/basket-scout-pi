@@ -20,11 +20,14 @@ Edita `.env`:
 GEMINI_API_KEY=tu_api_key_aqui
 GEMINI_SCAN_MODEL=gemini-3.8-flash
 GEMINI_AUDIT_MODEL=gemini-4-carbon
-HOST=0.0.0.0
+HOST=127.0.0.1
 PORT=8080
-PUBLIC_BASE_URL=http://localhost:8080
+PUBLIC_BASE_URL=https://mi-pi.mi-tailnet.ts.net/basket-scout
+WEB_BASE_URL=
 ```
-*(En tu Raspberry Pi 5 cambia `PUBLIC_BASE_URL=http://gateway-host.local:8080` o su IP local).*
+Sustituye el host por el de tu Funnel. El prefijo `/basket-scout` forma parte de la URL pública; el proxy debe quitarlo **una sola vez** al reenviar a `http://127.0.0.1:8080` y conservar el encabezado `Host` público. No abras 8080 en el router. Para pruebas de la API local sin Funnel puedes usar `PUBLIC_BASE_URL=http://localhost:8080`.
+
+**La web viene deshabilitada.** Si confías en **todas** las aplicaciones del mismo origen HTTPS (incluida la que atiende `/` en 8002), establece `WEB_BASE_URL` igual a `PUBLIC_BASE_URL`. Una ruta no aísla aplicaciones en el navegador. Si 8002 no es de confianza, deja la web deshabilitada en ese nombre: configura otro nombre HTTPS de confianza en 443 que apunte al mismo backend, y usa su URL como `WEB_BASE_URL`. Claude conserva su endpoint actual en ambos casos.
 
 ---
 
@@ -35,7 +38,6 @@ PUBLIC_BASE_URL=http://localhost:8080
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-python -m app.main
 ```
 
 ### En Raspberry Pi 5 / Linux
@@ -44,27 +46,53 @@ sudo apt update && sudo apt install -y ffmpeg python3-venv
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+```
+
+### Preparar accesos antes de arrancar
+
+Ejecuta estos comandos desde el directorio del proyecto con la cuenta del servicio. En Linux usa una cuenta dedicada sin privilegios y un directorio privado; en Windows restringe el acceso del directorio a esa cuenta con las ACL del sistema.
+
+```bash
+python -m app.auth init
+python -m app.auth issue entrenador web read analyze manage
+python -m app.auth issue claude bearer read analyze
+python -m app.auth issue estadisticas bearer read
 python -m app.main
 ```
 
-Abre en tu navegador: `http://localhost:8080` (o `http://gateway-host.local:8080`).
+`init` no sobrescribe un registro existente. Sin registro válido, la aplicación no arranca. `issue` muestra **una sola vez** el secreto generado: entrégalo por un canal privado, no en la URL, repositorio, historial de comandos ni logs. El registro local almacena hashes, no secretos recuperables. Configura `CREDENTIALS_FILE` para otra ubicación. Los permisos son independientes: `read` para consultar partidos y clips en la web, `analyze` para encolar, `manage` para cancelar o borrar mediante web/API. Da `read` a quienes necesitan navegar por el sitio. No hay separación por equipo o partido; quien tenga lectura puede ver todos los partidos.
+
+**Entrada de usuarios web:** abren la dirección `WEB_BASE_URL` en su móvil o PC, pegan su llave personal en el formulario y pulsan **Entrar**. No necesitan Tailscale ni un token de API. Tras el acceso vuelven al partido solicitado o al inicio. La sesión dura como máximo 8 horas; al salir hay que volver a introducir la llave. La sesión no autoriza la API pública ni `/mcp`.
+
+```bash
+python -m app.auth rotate entrenador web read analyze
+python -m app.auth revoke claude
+```
+
+Rotar emite una nueva llave con los permisos indicados e invalida la anterior. Revocar quita el acceso sin reiniciar la Pi; las sesiones del titular dejan de servir. Usa un único proceso de servidor: las sesiones de navegador y la admisión de trabajos son locales al proceso.
 
 ---
 
 ## 3. Conectar por MCP (Claude Desktop / Antigravity / Gateway)
 
-El servidor expone MCP Streamable HTTP en:
-`http://localhost:8080/mcp` (o `http://gateway-host.local:8080/mcp`).
+Configura MCP Streamable HTTP en `https://mi-pi.mi-tailnet.ts.net/basket-scout/mcp` (443), con `Authorization: Bearer <secreto-del-cliente>` en **cada** petición. Usa el almacenamiento de secretos del cliente/gateway que configura el encabezado, no una llave web. Si tu conector no permite enviarlo, no publiques un endpoint anónimo como alternativa. La API en `/basket-scout/api/*` exige el mismo tipo de encabezado.
 
 Tools disponibles:
-- `analyze_game`: Encola un partido (YouTube o MP4 local) y devuelve `job_id` + `dashboard_url`.
+- `analyze_game`: Encola un partido de YouTube y devuelve `job_id` y, si la web está habilitada, `dashboard_url`. Para permitir MP4 locales configura `LOCAL_MEDIA_DIR` en un directorio dedicado de grabaciones, sin secretos ni permisos de escritura para clientes. Máximo un análisis activo y dos en espera, compartidos entre las tres interfaces.
 - `get_job_status`: Consulta el avance (`downloading`, `storyboards`, `auditing`, `rendering`, `completed`).
 - `get_game_summary`: Devuelve el resumen completo (puntos, asistencias, jugadas, tips) + links a los MP4 en FastAPI.
 - `list_games`: Lista todos los partidos procesados.
 
 ---
 
-## 4. Pruebas automáticas
+## 4. Publicación por etapas
+
+1. Antes de actualizar, restringe **solo** el montaje público de Basket Scout o detén su proceso en 8080. No desactives todo el Funnel en 443 si `/` presta otro servicio. No reutilices una configuración previa con `HOST=0.0.0.0`.
+2. Inicializa las credenciales y arranca en loopback. `GET /api/health` debe devolver `401` sin token y `200` con un Bearer de lectura. Revisa los trabajos previos y logs existentes por actividad inesperada.
+3. Restaura el montaje y comprueba desde fuera de tu LAN: Claude inicializa y lista con `read`, no puede lanzar análisis sin `analyze`; sin Bearer, `/basket-scout/mcp` responde `401`. Un visitante sin sesión no puede leer un partido ni descargar un clip; con llave, navegación, reproducción y descargas permanecen bajo la URL web. Verifica que `:8080` no sea accesible por Internet y que `/` siga sirviendo 8002.
+4. Si algo falla, retira **solo** el montaje de Basket Scout o detén 8080 hasta corregirlo. No regreses a la versión sin autenticación mientras siga publicada.
+
+## 5. Pruebas automáticas
 
 ```bash
 pytest -v

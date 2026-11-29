@@ -6,10 +6,25 @@ import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def credentials_path() -> Path:
+    return Path(os.getenv("CREDENTIALS_FILE") or (PROJECT_ROOT / "data" / "credentials.sqlite3")).expanduser()
+
+
+def _base_url(value: str, *, local_http: bool = False) -> str:
+    url = urlsplit(value)
+    if (not url.hostname or url.username is not None or url.password is not None
+            or url.query or url.fragment or not (
+                url.scheme == "https" or local_http and url.scheme == "http" and
+                url.hostname in ("localhost", "127.0.0.1", "::1"))):
+        raise ValueError("Configure an HTTPS base URL without credentials, query or fragment")
+    return value.rstrip("/")
 
 
 def resolve_ffmpeg_bin() -> str:
@@ -39,6 +54,9 @@ class Settings:
     public_base_url: str
     data_dir: Path
     ffmpeg_bin: str
+    credentials_file: Path = PROJECT_ROOT / "data" / "credentials.sqlite3"
+    web_base_url: str = ""
+    local_media_dir: Path | None = None
 
     @classmethod
     def from_env(cls, env_path: Path | None = None) -> "Settings":
@@ -65,9 +83,12 @@ class Settings:
                 or legacy_model
                 or "gemini-4-carbon"
             ),
-            host=os.getenv("HOST", "0.0.0.0").strip(),
+            host=os.getenv("HOST", "127.0.0.1").strip(),
             port=port,
-            public_base_url=public_base_url,
+            public_base_url=_base_url(public_base_url, local_http=True),
+            web_base_url=_base_url(web) if (web := os.getenv("WEB_BASE_URL", "").strip()) else "",
+            credentials_file=credentials_path(),
+            local_media_dir=Path(media).expanduser().resolve() if (media := os.getenv("LOCAL_MEDIA_DIR", "").strip()) else None,
             data_dir=data_dir,
             ffmpeg_bin=resolve_ffmpeg_bin(),
         )
