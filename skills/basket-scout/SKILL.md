@@ -56,9 +56,9 @@ Delegate reading the contact sheets (`storyboards/*.jpg`) to a subagent (e.g., o
 ## Phase 4: 2.5x Zoom Frame-by-Frame Basket Audit
 
 For **every** scoreboard increment while the tracked players are on the court:
-1. Extract a `9-frame` sequence covering `8 seconds` leading up to the scoreboard change.
+1. Extract a `9-frame` overview covering `8 seconds` leading up to the scoreboard change to locate the play, then inspect consecutive frames at the source frame rate around the pass, shot release, and basket; expand the window if the scoring action is not visible.
 2. Crop tightly (`2.5x` zoom) onto the **offensive half-court and rim** (`LEFT` or `RIGHT`).
-3. **Delegate visual inspection to a subagent** to verify with 100% certainty:
+3. **Delegate visual inspection to a subagent** to verify only what the footage supports, marking the attribution **unverified** if the decisive action or player identity remains unclear:
    - Who shot the ball (check shoe color, sock height, and jersey number).
    - Who drove, drew defenders, or delivered the assist / entry pass.
    - Where each tracked player was positioned.
