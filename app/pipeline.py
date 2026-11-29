@@ -496,12 +496,25 @@ def _gemini_generate_json(
             "responseMimeType": "application/json",
         },
     }
-    resp = httpx.post(
-        url,
-        json=payload,
-        headers={"x-goog-api-key": api_key},
-        timeout=180,
-    )
+    resp: httpx.Response | None = None
+    for attempt in range(3):
+        _cancel_check.get()()
+        try:
+            resp = httpx.post(
+                url,
+                json=payload,
+                headers={"x-goog-api-key": api_key},
+                timeout=httpx.Timeout(300.0, connect=30.0),
+            )
+            if resp.status_code in {429, 500, 502, 503, 504} and attempt < 2:
+                continue
+            break
+        except (httpx.ReadTimeout, httpx.ConnectTimeout) as exc:
+            if attempt == 2:
+                raise RuntimeError(
+                    f"Gemini API ({model}) tardó demasiado en responder (timeout tras 3 intentos)."
+                ) from exc
+    assert resp is not None
     try:
         resp.raise_for_status()
     except httpx.HTTPStatusError as exc:
@@ -527,7 +540,7 @@ def _gemini_generate_json(
     return json.loads(cleaned)
 
 
-SCAN_SHEETS_PER_CALL = 6
+SCAN_SHEETS_PER_CALL = 2
 STORYBOARD_TILES_PER_SHEET = 20
 
 

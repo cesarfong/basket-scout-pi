@@ -171,8 +171,8 @@ def test_segment_download_follows_cdn_redirects(
 def test_scan_covers_every_storyboard_sheet_and_keeps_direction_per_batch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # 14 sheets = 14 minutes of a period: previously only the first 6 were scanned.
-    sheets = [tmp_path / f"P1_sheet_{i:02d}.jpg" for i in range(1, 15)]
+    # 5 sheets with SCAN_SHEETS_PER_CALL=2 -> batches of [2, 2, 1]
+    sheets = [tmp_path / f"P1_sheet_{i:02d}.jpg" for i in range(1, 6)]
     scan_calls: list[list[Path]] = []
     audited: list[tuple[int, str]] = []
 
@@ -205,7 +205,7 @@ def test_scan_covers_every_storyboard_sheet_and_keeps_direction_per_batch(
         lambda *a: None,
     )
 
-    assert [len(c) for c in scan_calls] == [6, 6, 2]
+    assert [len(c) for c in scan_calls] == [2, 2, 1]
     assert [p for c in scan_calls for p in c] == sheets
     assert audited == [(300, "RIGHT"), (600, "RIGHT"), (900, "LEFT")]
     assert len(notes) == 3 and notes[-1].endswith("aro LEFT")
