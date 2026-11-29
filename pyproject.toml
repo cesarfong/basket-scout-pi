@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "basket-scout-pi"
+version = "0.1.0"
+description = "OS-agnostic (Windows & Linux/Raspberry Pi 5) basketball game analyzer with FastAPI dashboard, MP4 clip annotator, and MCP server."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "mcp>=2.0.0",
+    "pydantic>=2.9.0",
+    "python-dotenv>=1.0.1",
+    "httpx>=0.27.0",
+    "yt-dlp>=2025.1.0",
+    "imageio-ffmpeg>=0.5.1",
+    "opencv-python-headless>=4.10.0",
+    "pillow>=10.4.0",
+    "numpy>=1.26.0",
+    "google-genai>=1.0.0",
+]
+
+[project.scripts]
+basket-scout = "app.main:run"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

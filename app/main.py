@@ -1,0 +1,107 @@
+"""FastAPI web server + HTML5 MP4 video streaming + mounted MCP endpoint."""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import uvicorn
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse, HTMLResponse
+
+from app.config import Settings
+from app.jobs import JobManager
+from app.mcp_server import create_mcp_server
+from app.models import AnalyzeGameRequest
+from app.templates import render_game_dashboard, render_home_page
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Build the FastAPI application with mounted MCP server."""
+    cfg = settings or Settings.from_env()
+    manager = JobManager(cfg)
+    mcp = create_mcp_server(manager)
+    mcp_app = mcp.streamable_http_app()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        async with mcp.session_manager.run():
+            yield
+
+    app = FastAPI(
+        title="Basket Scout Pi",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+    app.state.settings = cfg
+    app.state.job_manager = manager
+    app.state.mcp = mcp
+
+    @app.get("/api/health")
+    def health() -> dict:
+        return {
+            "status": "ok",
+            "ffmpeg_bin": cfg.ffmpeg_bin,
+            "data_dir": str(cfg.data_dir),
+            "gemini_configured": bool(
+                cfg.gemini_api_key and cfg.gemini_api_key != "your_gemini_api_key_here"
+            ),
+        }
+
+    @app.post("/api/games")
+    def submit_game(req: AnalyzeGameRequest) -> dict:
+        state = manager.submit(req)
+        return {
+            "job_id": state.job_id,
+            "stage": state.stage.value,
+            "dashboard_url": f"{cfg.public_base_url}/games/{state.job_id}",
+        }
+
+    @app.get("/api/games")
+    def list_games() -> list[dict]:
+        return [j.model_dump() for j in manager.list_jobs()]
+
+    @app.get("/api/games/{job_id}")
+    def get_game(job_id: str) -> dict:
+        state = manager.get_job(job_id)
+        if not state:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return state.model_dump()
+
+    @app.get("/", response_class=HTMLResponse)
+    def home() -> str:
+        return render_home_page(manager.list_jobs(), cfg.public_base_url)
+
+    @app.get("/games/{job_id}", response_class=HTMLResponse)
+    def game_dashboard(job_id: str) -> str:
+        state = manager.get_job(job_id)
+        if not state:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return render_game_dashboard(state)
+
+    @app.get("/media/{job_id}/{filename}")
+    def serve_media(
+        job_id: str,
+        filename: str,
+        download: bool = Query(default=False),
+    ) -> FileResponse:
+        safe_name = Path(filename).name
+        file_path = cfg.data_dir / "jobs" / job_id / "clips_annotated" / safe_name
+        if not file_path.is_file():
+            raise HTTPException(status_code=404, detail="Video clip not found")
+        disposition = f'attachment; filename="{safe_name}"' if download else None
+        headers = {"Content-Disposition": disposition} if disposition else None
+        return FileResponse(path=file_path, media_type="video/mp4", headers=headers)
+
+    app.mount("/mcp", mcp_app)
+    return app
+
+
+def run() -> None:
+    """CLI entrypoint for both Windows and Linux."""
+    cfg = Settings.from_env()
+    uvicorn.run(create_app(cfg), host=cfg.host, port=cfg.port)
+
+
+if __name__ == "__main__":
+    run()

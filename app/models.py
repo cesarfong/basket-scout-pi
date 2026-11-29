@@ -1,0 +1,157 @@
+"""Pydantic data models for players, analysis jobs, plays, and summaries."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+class JobStage(str, Enum):
+    QUEUED = "queued"
+    DOWNLOADING = "downloading"
+    STORYBOARDS = "storyboards"
+    AUDITING = "auditing"
+    RENDERING = "rendering"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+class PlayerProfile(BaseModel):
+    """Tracked player profile (supports single or multi-player mode)."""
+
+    name: str = Field(..., description="Player display name, e.g. Mariano")
+    number: str = Field(..., description="Jersey number without #, e.g. 31")
+    team: str = Field(default="Club Atlético Norte", description="Team name")
+    position: str = Field(default="Alero", description="Court position")
+    uniform: str = Field(
+        default="Camiseta azul con números blancos",
+        description="Uniform visual description",
+    )
+    shoes: str = Field(
+        default="Zapatillas blancas de básquet",
+        description="Shoe color/model for wide-angle tracking",
+    )
+    socks: str = Field(default="Medias blancas a media pantorrilla")
+    arrow_color: str = Field(
+        default="#FFD23C",
+        description="Hex color for tracking arrow & floor ring",
+    )
+
+
+def default_sample_player() -> PlayerProfile:
+    """Return a generic sample player profile (#10)."""
+    return PlayerProfile(
+        name="Jugador Demo",
+        number="10",
+        team="Club Atlético Norte",
+        position="Alero / Forward",
+        uniform="Camiseta azul con números blancos",
+        shoes="Zapatillas blancas de básquet",
+        socks="Medias blancas a media pantorrilla",
+        arrow_color="#FFD23C",
+    )
+
+
+class PeriodRange(BaseModel):
+    """Optional YouTube timestamp range for a period played."""
+
+    label: str = Field(..., description="Short period label, e.g. P2, P4, P5")
+    start_sec: int = Field(..., ge=0, description="Start time in seconds")
+    end_sec: int = Field(..., gt=0, description="End time in seconds")
+
+
+class AnalyzeGameRequest(BaseModel):
+    """Input payload to start a basketball game analysis job."""
+
+    source: str = Field(..., description="YouTube URL or local MP4 file path")
+    title: str = Field(default="Partido de Basketball", description="Game title")
+    players: list[PlayerProfile] = Field(
+        default_factory=lambda: [default_sample_player()],
+        min_length=1,
+        description="One or more players to track in this game",
+    )
+    periods: list[PeriodRange] = Field(
+        default_factory=list,
+        description="Optional period timestamp ranges; if empty, downloads full video",
+    )
+    team_name_on_scoreboard: str = Field(
+        default="NORTE",
+        description="Team label or abbreviation shown on the scoreboard",
+    )
+
+
+class PlayerKeyframe(BaseModel):
+    """Screen-space tracking coordinate for a player inside a clip."""
+
+    t_sec: float = Field(..., ge=0.0, description="Seconds relative to clip start")
+    player_number: str = Field(..., description="Jersey number of the tracked player")
+    x_px: int = Field(..., description="Horizontal pixel center (1280x720 space)")
+    head_y: int = Field(..., description="Pixel Y above player head")
+    feet_y: int = Field(..., description="Pixel Y at player sneakers")
+
+
+class PlayEvent(BaseModel):
+    """Verified play event from the 2.5x zoom frame audit."""
+
+    play_id: str
+    period: str
+    yt_sec: int
+    yt_timestamp: str
+    category: Literal["DOBLE", "TRIPLE", "ASISTENCIA", "REBOTE", "DEFENSA", "MEJORAR"]
+    player_numbers: list[str]
+    title: str
+    coach_tip: str
+    is_direct_points: int = 0
+    is_assist: bool = False
+    clip_start_sec: float = 0.0
+    clip_duration_sec: float = 12.0
+    clip_filename: str | None = None
+    keyframes: list[PlayerKeyframe] = Field(default_factory=list)
+
+
+class PlayerSummaryStats(BaseModel):
+    """Aggregated stats for one tracked player."""
+
+    name: str
+    number: str
+    points: int = 0
+    assists: int = 0
+    points_created: int = 0
+    rebounds: int = 0
+    steals_blocks: int = 0
+    estimated_distance_m: int = 0
+    strengths: list[str] = Field(default_factory=list)
+    improvements: list[str] = Field(default_factory=list)
+
+
+class GameSummary(BaseModel):
+    """Complete text/JSON summary returned by MCP and rendered on FastAPI."""
+
+    game_id: str
+    title: str
+    source: str
+    youtube_id: str | None = None
+    periods_analyzed: list[str] = Field(default_factory=list)
+    player_stats: list[PlayerSummaryStats] = Field(default_factory=list)
+    plays: list[PlayEvent] = Field(default_factory=list)
+    scoring_audit_notes: list[str] = Field(default_factory=list)
+    master_video_filename: str | None = None
+
+
+class JobState(BaseModel):
+    """Persistent job status saved to disk."""
+
+    job_id: str
+    title: str
+    source: str
+    stage: JobStage = JobStage.QUEUED
+    progress_pct: int = 0
+    message: str = "En cola para iniciar análisis..."
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    error: str | None = None
+    request: AnalyzeGameRequest
+    summary: GameSummary | None = None
