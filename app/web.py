@@ -230,7 +230,7 @@ def register_web(app: FastAPI, cfg: Settings, manager: JobManager, auth: Credent
                 if message["type"] == "http.response.start":
                     headers = MutableHeaders(scope=message)
                     headers["Cache-Control"] = "no-store"
-                    headers["Referrer-Policy"] = "no-referrer"
+                    headers["Referrer-Policy"] = "same-origin"
                     headers["X-Content-Type-Options"] = "nosniff"
                     headers["Content-Security-Policy"] = (
                         f"default-src 'none'; script-src 'nonce-{nonce}'; connect-src 'self'; "

@@ -79,6 +79,8 @@ def test_login_logout_and_session_rotation(site):
     key = auth.issue("rita", "web", {"read"})
     assert client.post("/login", data={"csrf": "", "secret": key}, headers={"Origin": ORIGIN}).status_code == 403
     page = client.get("/login")
+    assert page.status_code == 200
+    assert page.headers["referrer-policy"] == "same-origin"
     challenge = re.search(r'name="csrf" value="([^"]+)"', page.text)[1]
     for origin in ("https://web.test", "null", "https://machine.test", None):
         assert client.post("/login", data={"csrf": challenge, "secret": key},
