@@ -26,6 +26,8 @@ PUBLIC_BASE_URL=http://localhost:8080
 ```
 *(En tu Raspberry Pi 5 cambia `PUBLIC_BASE_URL=http://gateway-host.local:8080` o su IP local).*
 
+Si publicas mediante **Tailscale Funnel** con `--set-path=/basket-scout`, usa la **URL externa completa**, por ejemplo `PUBLIC_BASE_URL=https://mi-pi.mi-tailnet.ts.net/basket-scout`. Reinicia Basket Scout tras editar `.env` y abre `https://mi-pi.mi-tailnet.ts.net/basket-scout/`. Si configuras solo el dominio, la aplicación generará enlaces a la raíz del host en vez de al montaje. Funnel puede seguir apuntando a `http://127.0.0.1:8080`; no cambies el servicio publicado en `/`.
+
 ---
 
 ## 2. Instalación y ejecución

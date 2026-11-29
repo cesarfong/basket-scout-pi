@@ -59,11 +59,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.mcp = mcp
     base_path = urlsplit(cfg.public_base_url).path.rstrip("/")
 
-    if cfg.api_token:
+    if cfg.api_token or base_path:
         @app.middleware("http")
-        async def bearer_auth_middleware(request: Request, call_next):
-            path = request.url.path
-            if path.startswith("/mcp") or path.startswith("/api/games"):
+        async def public_mount_middleware(request: Request, call_next):
+            path = request.scope["path"]
+            if base_path and (path == base_path or path.startswith(base_path + "/")):
+                # Some proxies preserve the public prefix, others strip it before forwarding.
+                request.scope["root_path"] = base_path
+                path = path[len(base_path):] or "/"
+            if cfg.api_token and (path.startswith("/mcp") or path.startswith("/api/games")):
                 auth = request.headers.get("Authorization", "")
                 scheme, _, token = auth.partition(" ")
                 if scheme.lower() != "bearer" or not secrets.compare_digest(

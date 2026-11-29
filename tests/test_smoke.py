@@ -271,3 +271,15 @@ def test_bearer_token_and_subpath_prefix(tmp_path: Path) -> None:
         assert r_home.status_code == 200
         assert '"/basket-scout/api/games"' in r_home.text
         assert 'href="/basket-scout/"' in r_home.text
+        _seed_job(app.state.job_manager, "mounted", JobStage.CANCELLED)
+        for incoming in ("", "/basket-scout"):
+            home = client.get(incoming + "/").text
+            assert 'id="gamesLink" href="/basket-scout/#partidos"' in home
+            assert 'window.location.href = "/#partidos"' not in home
+            assert 'href="/basket-scout/games/mounted"' in home
+            dashboard = client.get(incoming + "/games/mounted")
+            assert dashboard.status_code == 200
+            assert 'href="/basket-scout/?from=mounted"' in dashboard.text
+            assert client.get(incoming + "/api/games").status_code == 401
+            assert client.get(incoming + "/api/games", headers=auth).status_code == 200
+            assert client.post(incoming + "/mcp").status_code == 401

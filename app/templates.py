@@ -184,7 +184,7 @@ def _page(title: str, body: str, *, nav: str, script: str = "", head_extra: str 
       <a class="brand display" href="/">{_BALL_SVG}<span>BASKET SCOUT</span></a>
       <nav class="nav" aria-label="Principal">
         <a href="/"{nav_new}>Nuevo análisis</a>
-        <a href="/#partidos"{nav_games}>Partidos</a>
+        <a id="gamesLink" href="/#partidos"{nav_games}>Partidos</a>
       </nav>
       {mcp_html}
     </div>
@@ -436,7 +436,16 @@ async function jobAction(btn, url, method, failMsg) {
   btn.disabled = true;
   try {
     const res = await fetch(url, {method});
-    if (res.ok) { window.location.href = "/#partidos"; window.location.reload(); return; }
+    if (res.ok) {
+      const target = document.getElementById("gamesLink").href;
+      if (window.location.href.split("#")[0] === target.split("#")[0]) {
+        window.location.hash = "partidos";
+        window.location.reload();
+      } else {
+        window.location.assign(target);
+      }
+      return;
+    }
     const data = await res.json().catch(() => ({}));
     alert(data.detail || failMsg);
   } catch (e) {
