@@ -399,34 +399,42 @@ def _audit_with_gemini(
             45 + int(15 * (idx - 1) / len(period_videos)),
             f"Detectando dirección de aro y canastas en {label}...",
         )
-        stage1_prompt = (
-            f"Analyze these basketball storyboard contact sheets for period {label}.\n"
-            f"Team on scoreboard: {request.team_name_on_scoreboard}.\n"
-            "Return JSON with keys:\n"
-            '  "attack_direction": "LEFT" or "RIGHT" (which rim the team attacks),\n'
-            '  "scoreboard_increments_yt_sec": [integer YouTube seconds when team score increases],\n'
-            '  "notable_hustle_yt_sec": [up to 3 integer YouTube seconds for key rebounds/steals/coachable mistakes].'
-        )
-        stage1 = _gemini_generate_json(
-            settings.gemini_api_key, settings.gemini_scan_model, stage1_prompt, sheets[:6]
-        )
-        direction = str(stage1.get("attack_direction", "RIGHT")).upper()
-        if direction not in {"LEFT", "RIGHT"}:
-            direction = "RIGHT"
-        audit_notes.append(f"{label}: equipo ataca aro {direction}")
+        candidates_by_sec: dict[int, str] = {}
+        total_batches = max(1, (len(sheets) + 5) // 6)
+        for b_num, b_start in enumerate(range(0, len(sheets), 6), start=1):
+            batch = sheets[b_start : b_start + 6]
+            stage1_prompt = (
+                f"Analyze these basketball storyboard contact sheets for period {label} "
+                f"(batch {b_num}/{total_batches}).\n"
+                f"Team on scoreboard: {request.team_name_on_scoreboard}.\n"
+                f"Tracked players:\n{roster_desc}\n\n"
+                "Return JSON with keys:\n"
+                '  "tracked_player_on_court": true or false (whether any tracked player is visibly on court in this batch),\n'
+                '  "attack_direction": "LEFT" or "RIGHT" (which rim the team attacks in these frames),\n'
+                '  "scoreboard_increments_yt_sec": [integer YouTube seconds when team score increases],\n'
+                '  "notable_hustle_yt_sec": [up to 3 integer YouTube seconds for key rebounds/steals/coachable mistakes].'
+            )
+            stage1 = _gemini_generate_json(
+                settings.gemini_api_key, settings.gemini_scan_model, stage1_prompt, batch
+            )
+            direction = str(stage1.get("attack_direction", "RIGHT")).upper()
+            if direction not in {"LEFT", "RIGHT"}:
+                direction = "RIGHT"
+            on_court = bool(stage1.get("tracked_player_on_court", True))
+            audit_notes.append(
+                f"{label} (lote {b_num}/{total_batches}): aro {direction}, en cancha={on_court}"
+            )
+            if not on_court:
+                continue
 
-        candidate_secs = sorted(
-            {
-                int(s)
-                for s in (
-                    stage1.get("scoreboard_increments_yt_sec", [])
-                    + stage1.get("notable_hustle_yt_sec", [])
-                )
-                if isinstance(s, (int, float))
-            }
-        )
+            for s in (
+                stage1.get("scoreboard_increments_yt_sec", [])
+                + stage1.get("notable_hustle_yt_sec", [])
+            ):
+                if isinstance(s, (int, float)):
+                    candidates_by_sec.setdefault(int(s), direction)
 
-        for c_idx, yt_sec in enumerate(candidate_secs, start=1):
+        for c_idx, (yt_sec, direction) in enumerate(sorted(candidates_by_sec.items()), start=1):
             zoom_path = zoom_dir / f"{label}_{yt_sec}.jpg"
             build_zoom_grid(pinfo["path"], pinfo["yt_offset"], yt_sec, direction, zoom_path)
 
