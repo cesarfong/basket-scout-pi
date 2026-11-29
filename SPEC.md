@@ -68,4 +68,4 @@ Cuando se sube un período completo (10–15 min) a un LLM web convencional, ocu
 
 - **Agnóstico al SO:** Rutas manejadas con `pathlib.Path`, detección automática de `ffmpeg` (`shutil.which` con fallback a `imageio-ffmpeg`), fuentes TrueType multiplataforma (`Arial`/`Segoe UI` en Windows, `DejaVuSans`/`LiberationSans` en Linux), e imports pesados (`cv2`, `numpy`, `PIL`, `yt_dlp`) cargados de forma diferida.
 - **Cola segura en Raspberry Pi 5:** `ThreadPoolExecutor(max_workers=1)` serializa trabajos pesados para evitar contención de CPU/RAM.
-- **Publicación vía Tailscale:** Configurable por `.env` (`HOST`, `PORT`, `PUBLIC_BASE_URL`) para exponerse en puertos dedicados (`--https=8443`) sin colisionar con otros servicios en `:443`.
+- **Publicación vía Tailscale:** Funnel en HTTPS `:443` reenvía `/basket-scout` al servicio en loopback. `PUBLIC_BASE_URL` incluye el prefijo; API/MCP requieren Bearer por cliente. El acceso web es opcional, con `WEB_BASE_URL` de confianza, llave por persona y sesión de ocho horas. Véase el README para permisos y publicación.

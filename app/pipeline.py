@@ -5,19 +5,24 @@ from __future__ import annotations
 import base64
 import json
 import math
+import ntpath
+import os
 import re
+import stat
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
+from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Callable
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 import httpx
 
 if TYPE_CHECKING:
     from PIL import ImageFont
 
-from app.config import Settings
+from app.config import PROJECT_ROOT, Settings
 from app.models import (
     AnalyzeGameRequest,
     GameSummary,
@@ -30,21 +35,147 @@ from app.models import (
 )
 
 ProgressCallback = Callable[[JobStage, int, str], None]
+_cancel_check: ContextVar[Callable[[], None]] = ContextVar("cancel_check", default=lambda: None)
+
+
+@contextmanager
+def cancellation_scope(check: Callable[[], None]):
+    token = _cancel_check.set(check)
+    try:
+        yield
+    finally:
+        _cancel_check.reset(token)
+
+
+def _ffmpeg(cmd: list[str]) -> None:
+    check = _cancel_check.get()
+    check()
+    with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL) as proc:
+        try:
+            while True:
+                check()
+                try:
+                    code = proc.wait(timeout=0.25)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        if code:
+            raise subprocess.CalledProcessError(code, cmd)
+
+
+class JobSourceError(ValueError):
+    """The source is neither an approved YouTube video nor an allowed local MP4."""
 
 
 def extract_youtube_id(source: str) -> str | None:
     """Extract a YouTube video ID from standard watch, short, or live URLs."""
-    parsed = urlparse(source)
-    host = parsed.netloc.lower()
-    if "youtu.be" in host:
-        return parsed.path.strip("/").split("/")[0] or None
-    if "youtube.com" in host:
+    if "\\" in source or any(ord(c) < 33 or ord(c) == 127 for c in source):
+        return None
+    try:
+        parsed = urlsplit(source)
+    except ValueError:
+        return None
+    if parsed.scheme != "https":
+        return None
+    host = parsed.netloc.lower().removesuffix(":443")
+    video_id = None
+    if host == "youtu.be":
+        video_id = parsed.path.removeprefix("/").removesuffix("/")
+    elif host in {"youtube.com", "www.youtube.com", "m.youtube.com"}:
         if parsed.path == "/watch":
-            return parse_qs(parsed.query).get("v", [None])[0]
-        parts = [p for p in parsed.path.split("/") if p]
-        if len(parts) >= 2 and parts[0] in {"live", "shorts", "embed"}:
-            return parts[1]
-    return None
+            ids = parse_qs(parsed.query, keep_blank_values=True).get("v", [])
+            if len(ids) == 1:
+                video_id = ids[0]
+        elif match := re.fullmatch(r"/(?:live|shorts|embed)/([^/]+)/?", parsed.path):
+            video_id = match[1]
+    return video_id if video_id and re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id) else None
+
+
+def _reserved_name(name: str) -> bool:
+    if hasattr(ntpath, "isreserved"):
+        return ntpath.isreserved(name)
+    return PureWindowsPath(name).is_reserved()  # Python 3.10–3.12
+
+
+def validate_source(source: str, settings: Settings) -> str | Path:
+    """Return only a canonical watch URL or a regular MP4 below the dedicated root."""
+    if video_id := extract_youtube_id(source):
+        return f"https://www.youtube.com/watch?v={video_id}"
+    invalid = JobSourceError("Se requiere una URL HTTPS de YouTube o un MP4 en LOCAL_MEDIA_DIR.")
+    if not settings.local_media_dir or not source or source.replace("/", "\\").startswith("\\\\"):
+        raise invalid
+    name = Path(source)
+    if (name.suffix.lower() != ".mp4" or ".." in name.parts or
+            ":" in source[len(name.drive):] or any(ord(c) < 32 for c in source)):
+        raise invalid
+    try:
+        root = settings.local_media_dir.resolve(strict=True)
+        if (root != settings.local_media_dir.absolute() or not root.is_dir() or
+                str(root).startswith("\\\\") or
+                any(p.resolve().is_relative_to(root) for p in (
+                    PROJECT_ROOT, Path.home(), settings.data_dir, settings.credentials_file
+                )) or root.is_relative_to((settings.data_dir / "jobs").resolve())):
+            raise invalid
+        if os.name == "nt" and (name.drive and not name.is_absolute() or
+                                  any(_reserved_name(p) for p in name.parts)):
+            raise invalid
+        candidate = root / name
+        if not candidate.is_relative_to(root):
+            raise invalid
+        path = candidate.resolve(strict=True)
+        if not path.is_relative_to(root) or path.suffix.lower() != ".mp4" or not path.is_file():
+            raise invalid
+        return path
+    except (OSError, RuntimeError, ValueError):
+        raise invalid from None
+
+
+def validate_request_source(request: AnalyzeGameRequest, settings: Settings) -> str | Path:
+    # Labels become filenames in multiple pipeline stages (including ffmpeg concat lists).
+    for period in request.periods:
+        if (not re.fullmatch(r"[\w -]{1,64}", period.label) or not period.label.strip()
+                or _reserved_name(period.label)):
+            raise JobSourceError("Etiqueta de período no válida.")
+    return validate_source(request.source, settings)
+
+
+def _opened_path(fd: int) -> Path:
+    """Identify the file actually opened, even if a directory entry was replaced."""
+    if os.name != "nt":
+        return Path(os.readlink(f"/proc/self/fd/{fd}"))
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    final_name = ctypes.windll.kernel32.GetFinalPathNameByHandleW
+    buffer = ctypes.create_unicode_buffer(32768)
+    size = final_name(wintypes.HANDLE(msvcrt.get_osfhandle(fd)), buffer, len(buffer), 0)
+    if not 0 < size < len(buffer):
+        raise OSError("Cannot identify opened media")
+    return Path(buffer.value.removeprefix("\\\\?\\"))
+
+
+def _copy_input(source: Path, destination: Path) -> None:
+    # Never hand the caller-controlled path to a decoder that may reopen it later.
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(source, flags)
+    except OSError:
+        raise JobSourceError("No se pudo abrir el MP4 autorizado.") from None
+    with os.fdopen(fd, "rb") as media:
+        try:
+            if _opened_path(fd) != source or not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise JobSourceError("La fuente local cambió antes de su lectura.")
+        except OSError:
+            raise JobSourceError("No se pudo verificar el MP4 autorizado.") from None
+        with destination.open("xb") as snapshot:
+            while chunk := media.read(1024 * 1024):
+                _cancel_check.get()()
+                snapshot.write(chunk)
 
 
 def format_mmss(total_sec: int | float) -> str:
@@ -89,10 +220,27 @@ def hex_to_bgr(hex_color: str) -> tuple[int, int, int]:
     return (b, g, r)
 
 
+def _cdn_get(url: str) -> httpx.Response:
+    check = _cancel_check.get()
+
+    def validate(request: httpx.Request) -> None:
+        check()
+        target = request.url
+        if (target.scheme != "https" or not target.host.endswith(".googlevideo.com") or
+                target.port not in (None, 443) or target.userinfo):
+            raise JobSourceError("El origen del stream no pertenece al CDN de YouTube.")
+
+    # Validate every outgoing request, including redirects, before connecting.
+    with httpx.Client(timeout=30, follow_redirects=True, max_redirects=5,
+                      event_hooks={"request": [validate]}) as client:
+        response = client.get(url)
+        response.raise_for_status()
+        return response
+
+
 def parse_m3u8(m3u8_url: str) -> list[tuple[float, str]]:
     """Parse an HLS media playlist into (duration_sec, segment_url) tuples."""
-    resp = httpx.get(m3u8_url, timeout=30, follow_redirects=True)
-    resp.raise_for_status()
+    resp = _cdn_get(m3u8_url)
     segments: list[tuple[float, str]] = []
     cur_dur = 0.0
     for line in resp.text.splitlines():
@@ -100,7 +248,7 @@ def parse_m3u8(m3u8_url: str) -> list[tuple[float, str]]:
         if line.startswith("#EXTINF:"):
             cur_dur = float(line.split(":", 1)[1].split(",", 1)[0])
         elif line and not line.startswith("#"):
-            segments.append((cur_dur, line))
+            segments.append((cur_dur, urljoin(str(resp.url), line)))
     return segments
 
 
@@ -126,20 +274,17 @@ def _download_segments(
     if not selected or first_offset is None:
         raise RuntimeError(f"No HLS segments matched {start_sec}s..{end_sec}s")
 
+    check = _cancel_check.get()
+
     def fetch(item: tuple[int, str]) -> tuple[int, bytes]:
         idx, url = item
-        # YouTube's CDN answers some segment requests with a 302 to another host.
-        with httpx.Client(timeout=30, follow_redirects=True) as client:
-            r = client.get(url)
-            r.raise_for_status()
-            return idx, r.content
+        with cancellation_scope(check):
+            check()
+            return idx, _cdn_get(url).content
 
-    with ThreadPoolExecutor(max_workers=24) as pool:
-        results = list(pool.map(fetch, selected))
-    results.sort(key=lambda pair: pair[0])
-
-    with out_ts.open("wb") as fh:
-        for _, chunk in results:
+    with ThreadPoolExecutor(max_workers=24) as pool, out_ts.open("wb") as fh:
+        for _, chunk in pool.map(fetch, selected):
+            check()
             fh.write(chunk)
     return first_offset
 
@@ -147,53 +292,44 @@ def _download_segments(
 def prepare_period_videos(
     request: AnalyzeGameRequest,
     job_dir: Path,
-    ffmpeg_bin: str,
+    settings: Settings,
     on_progress: ProgressCallback,
 ) -> list[dict]:
     """Download or slice period MP4 files in an OS-agnostic way."""
     dl_dir = job_dir / "downloads"
     dl_dir.mkdir(parents=True, exist_ok=True)
-    source_path = Path(request.source)
+    source = validate_request_source(request, settings)
+    ffmpeg_bin = settings.ffmpeg_bin
 
     periods = request.periods or [PeriodRange(label="FULL", start_sec=0, end_sec=7200)]
     outputs: list[dict] = []
 
-    if source_path.is_file():
-        on_progress(JobStage.DOWNLOADING, 15, f"Procesando archivo local: {source_path.name}")
-        for idx, p in enumerate(periods, start=1):
-            out_mp4 = dl_dir / f"{p.label}.mp4"
-            if len(periods) == 1 and p.start_sec == 0:
-                outputs.append(
-                    {"label": p.label, "path": source_path, "yt_offset": 0.0}
-                )
-            else:
-                cmd = [
-                    ffmpeg_bin,
-                    "-y",
-                    "-ss",
-                    str(p.start_sec),
-                    "-to",
-                    str(p.end_sec),
-                    "-i",
-                    str(source_path),
-                    "-c",
-                    "copy",
-                    str(out_mp4),
-                ]
-                subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                outputs.append(
-                    {"label": p.label, "path": out_mp4, "yt_offset": float(p.start_sec)}
-                )
-            pct = 10 + int(15 * idx / len(periods))
-            on_progress(JobStage.DOWNLOADING, pct, f"Preparado período {p.label}")
+    if isinstance(source, Path):
+        on_progress(JobStage.DOWNLOADING, 15, f"Procesando archivo local: {source.name}")
+        snapshot = job_dir / "input.mp4"
+        try:
+            _copy_input(source, snapshot)
+            for idx, p in enumerate(periods, start=1):
+                out_mp4 = dl_dir / f"{p.label}.mp4"
+                cmd = [ffmpeg_bin, "-y", "-protocol_whitelist", "file", "-f", "mov"]
+                if request.periods:
+                    cmd.extend(["-ss", str(p.start_sec), "-to", str(p.end_sec)])
+                cmd.extend(["-i", str(snapshot), "-map", "0:v:0", "-map", "0:a:0?",
+                            "-c", "copy", str(out_mp4)])
+                _ffmpeg(cmd)
+                outputs.append({"label": p.label, "path": out_mp4, "yt_offset": float(p.start_sec)})
+                pct = 10 + int(15 * idx / len(periods))
+                on_progress(JobStage.DOWNLOADING, pct, f"Preparado período {p.label}")
+        finally:
+            snapshot.unlink(missing_ok=True)
         return outputs
 
     on_progress(JobStage.DOWNLOADING, 8, "Obteniendo manifiesto HLS 720p de YouTube...")
     import yt_dlp
 
-    ydl_opts = {"quiet": True, "no_warnings": True}
+    ydl_opts = {"quiet": True, "no_warnings": True, "noplaylist": True, "socket_timeout": 30}
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(request.source, download=False)
+        info = ydl.extract_info(source, download=False, ie_key="Youtube", process=False)
 
     formats = info.get("formats", [])
     v_fmt = next((f for f in formats if f.get("format_id") == "232"), None)
@@ -226,7 +362,7 @@ def prepare_period_videos(
             _download_segments(a_segs, p.start_sec, p.end_sec, a_ts)
             cmd.extend(["-i", str(a_ts), "-map", "0:v:0", "-map", "1:a:0"])
         cmd.extend(["-c", "copy", "-movflags", "+faststart", str(out_mp4)])
-        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _ffmpeg(cmd)
         v_ts.unlink(missing_ok=True)
         a_ts.unlink(missing_ok=True)
         outputs.append({"label": p.label, "path": out_mp4, "yt_offset": offset})
@@ -260,6 +396,7 @@ def build_storyboards(
         tiles: list[Image.Image] = []
         t = 0.0
         while t < duration:
+            _cancel_check.get()()
             cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * fps))
             ok, frame = cap.read()
             if not ok:
@@ -316,6 +453,7 @@ def build_zoom_grid(
 
     sheet = Image.new("RGB", (1920, 1080), (10, 15, 28))
     for i in range(9):
+        _cancel_check.get()()
         t = rel_start + i * (8.0 / 8.0)
         cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * fps))
         ok, frame = cap.read()
@@ -341,6 +479,7 @@ def _gemini_generate_json(
     image_paths: list[Path],
 ) -> dict:
     """Call Gemini generateContent REST API with inline images and JSON schema."""
+    _cancel_check.get()()
     parts: list[dict] = [{"text": prompt}]
     for img_path in image_paths:
         b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
@@ -723,7 +862,7 @@ def render_annotated_clips(
         ann_mp4 = ann_dir / f"{play.play_id}_anotado.mp4"
         tmp_silent = ann_dir / f"{play.play_id}_silent.mp4"
 
-        subprocess.run(
+        _ffmpeg(
             [
                 ffmpeg_bin,
                 "-y",
@@ -737,9 +876,6 @@ def render_annotated_clips(
                 "copy",
                 str(raw_mp4),
             ],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
         )
 
         cap = cv2.VideoCapture(str(raw_mp4))
@@ -756,6 +892,7 @@ def render_annotated_clips(
 
         f_idx = 0
         while True:
+            _cancel_check.get()()
             ok, frame = cap.read()
             if not ok:
                 break
@@ -810,7 +947,7 @@ def render_annotated_clips(
         cap.release()
         writer.release()
 
-        subprocess.run(
+        _ffmpeg(
             [
                 ffmpeg_bin,
                 "-y",
@@ -834,9 +971,6 @@ def render_annotated_clips(
                 "+faststart",
                 str(ann_mp4),
             ],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
         )
         tmp_silent.unlink(missing_ok=True)
         play.clip_filename = ann_mp4.name
@@ -856,7 +990,7 @@ def render_annotated_clips(
     )
     master_name = "Resumen_Anotado.mp4"
     master_path = ann_dir / master_name
-    subprocess.run(
+    _ffmpeg(
         [
             ffmpeg_bin,
             "-y",
@@ -872,9 +1006,6 @@ def render_annotated_clips(
             "+faststart",
             str(master_path),
         ],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
     )
     return master_name
 
@@ -889,7 +1020,7 @@ def run_full_pipeline(
     job_dir = settings.data_dir / "jobs" / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
 
-    period_videos = prepare_period_videos(request, job_dir, settings.ffmpeg_bin, on_progress)
+    period_videos = prepare_period_videos(request, job_dir, settings, on_progress)
     storyboards = build_storyboards(period_videos, job_dir, on_progress)
     plays, stats, notes = _audit_with_gemini(
         settings, request, period_videos, storyboards, job_dir, on_progress

@@ -147,8 +147,8 @@ def test_segment_download_follows_cdn_redirects(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.host == "first.test":
-            return httpx.Response(302, headers={"Location": "https://second.test/seg.ts"})
+        if request.url.host == "first.googlevideo.com":
+            return httpx.Response(302, headers={"Location": "https://second.googlevideo.com/seg.ts"})
         return httpx.Response(200, content=b"segment-bytes")
 
     real_client = httpx.Client
@@ -159,7 +159,7 @@ def test_segment_download_follows_cdn_redirects(
     )
 
     out_ts = tmp_path / "out.ts"
-    offset = pipeline._download_segments([(5.0, "https://first.test/seg.ts")], 0, 5, out_ts)
+    offset = pipeline._download_segments([(5.0, "https://first.googlevideo.com/seg.ts")], 0, 5, out_ts)
 
     assert offset == 0.0
     assert out_ts.read_bytes() == b"segment-bytes"

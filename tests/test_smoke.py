@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import re
+from contextlib import contextmanager
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from app.auth import Credentials
 from app.config import Settings
 from app.main import create_app
 from app.models import (
@@ -20,21 +23,42 @@ from app.models import (
 
 
 def _test_settings(tmp_path: Path) -> Settings:
+    credentials_file = tmp_path / "auth.sqlite3"
+    Credentials.create(credentials_file)
     return Settings(
         gemini_api_key="",
         gemini_scan_model="gemini-3.8-flash",
         gemini_audit_model="gemini-4-carbon",
         host="127.0.0.1",
         port=8080,
-        public_base_url="http://localhost:8080",
+        public_base_url="https://scout.example.ts.net",
+        web_base_url="https://scout.example.ts.net",
+        credentials_file=credentials_file,
         data_dir=tmp_path,
         ffmpeg_bin="ffmpeg",
     )
 
 
+@contextmanager
+def _client(app, **kwargs):
+    settings = app.state.settings
+    registry = Credentials(settings.credentials_file)
+    token = registry.issue("machine", "bearer", {"read", "analyze", "manage"})
+    with TestClient(app, base_url=settings.web_base_url or "https://scout.example.ts.net",
+                    headers={"Authorization": f"Bearer {token}"}, **kwargs) as client:
+        if settings.web_base_url:
+            secret = registry.issue("coach", "web", {"read", "analyze", "manage"})
+            form = client.get("/login")
+            csrf = re.search(r'name="csrf" value="([^"]+)"', form.text).group(1)
+            login = client.post("/login", headers={"Origin": settings.web_base_url},
+                                data={"secret": secret, "csrf": csrf}, follow_redirects=False)
+            assert login.status_code == 303
+        yield client
+
+
 def test_health_and_home_page(tmp_path: Path) -> None:
     app = create_app(_test_settings(tmp_path))
-    with TestClient(app) as client:
+    with _client(app) as client:
         r_health = client.get("/api/health")
         assert r_health.status_code == 200
         assert r_health.json()["status"] == "ok"
@@ -56,7 +80,7 @@ def test_cancel_and_delete_games_from_the_list(tmp_path: Path) -> None:
     manager = app.state.job_manager
     _seed_job(manager, "stuck01", JobStage.AUDITING)
 
-    with TestClient(app) as client:
+    with _client(app) as client:
         assert 'data-cancel="stuck01"' in client.get("/").text
         # An analysis in progress must be cancelled before its files are removed.
         assert client.delete("/api/games/stuck01").status_code == 409
@@ -95,7 +119,8 @@ def test_cancelling_a_running_job_stops_the_worker(tmp_path: Path, monkeypatch) 
 def test_mcp_endpoint_answers_at_the_advertised_public_url(tmp_path: Path) -> None:
     settings = _test_settings(tmp_path)
     settings = settings.__class__(
-        **{**settings.__dict__, "public_base_url": "https://scout.example.ts.net:8443"}
+        **{**settings.__dict__, "public_base_url": "https://scout.example.ts.net/basket-scout",
+           "web_base_url": ""}
     )
     init = {
         "jsonrpc": "2.0",
@@ -109,8 +134,8 @@ def test_mcp_endpoint_answers_at_the_advertised_public_url(tmp_path: Path) -> No
     }
     headers = {"Accept": "application/json, text/event-stream"}
 
-    with TestClient(create_app(settings), follow_redirects=False) as client:
-        for host in ("scout.example.ts.net:8443", "scout.example.ts.net", "localhost:8080"):
+    with _client(create_app(settings), follow_redirects=False) as client:
+        for host in ("scout.example.ts.net:443", "scout.example.ts.net", "localhost:8080"):
             r = client.post("/mcp", json=init, headers={**headers, "Host": host})
             assert r.status_code == 200, host
             assert '"serverInfo"' in r.text
@@ -180,7 +205,7 @@ def test_completed_game_dashboard_and_mcp_tools(tmp_path: Path) -> None:
         )
     )
 
-    with TestClient(app) as client:
+    with _client(app) as client:
         r_home = client.get("/")
         assert r_home.status_code == 200
         assert "#10 Jugador Demo" in r_home.text
@@ -209,7 +234,7 @@ def test_completed_game_dashboard_and_mcp_tools(tmp_path: Path) -> None:
         r_mcp = client.post(
             "/mcp",
             headers={
-                "Host": "gateway-host.tailcf81b1.ts.net:8443",
+                "Host": "scout.example.ts.net",
                 "Accept": "application/json, text/event-stream",
             },
             json={
