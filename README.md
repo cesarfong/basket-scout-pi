@@ -69,3 +69,8 @@ Tools disponibles:
 ```bash
 pytest -v
 ```
+
+## Licencia
+
+El código de Basket Scout Pi se distribuye bajo la [licencia MIT](LICENSE).
+Esta licencia no otorga derechos sobre las grabaciones de los partidos.

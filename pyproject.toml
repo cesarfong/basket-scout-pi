@@ -7,6 +7,7 @@ name = "basket-scout-pi"
 version = "0.1.0"
 description = "OS-agnostic (Windows & Linux/Raspberry Pi 5) basketball game analyzer with FastAPI dashboard, MP4 clip annotator, and MCP server."
 readme = "README.md"
+license = {file = "LICENSE"}
 requires-python = ">=3.10"
 dependencies = [
     "fastapi>=0.115.0",
