@@ -17,6 +17,10 @@ def render_home_page(jobs: list[JobState], public_base_url: str) -> str:
             JobStage.FAILED: "#ef4444",
             JobStage.QUEUED: "#94a3b8",
         }.get(j.stage, "#38bdf8")
+        players_text = ", ".join(
+            f"#{p.number} {p.name}" for p in j.request.players
+        )
+        team_label = html.escape(j.request.team_name_on_scoreboard)
         rows.append(
             f"""
             <a href="/games/{html.escape(j.job_id)}" class="job-card">
@@ -26,6 +30,7 @@ def render_home_page(jobs: list[JobState], public_base_url: str) -> str:
                   {html.escape(j.stage.value.upper())} · {j.progress_pct}%
                 </span>
               </div>
+              <div class="job-players">🏀 Club: <strong>{team_label}</strong> · Jugadores: <strong>{html.escape(players_text)}</strong></div>
               <div class="job-msg">{html.escape(j.message)}</div>
               <div class="job-meta">ID: {html.escape(j.job_id)} · {html.escape(j.source[:75])}</div>
             </a>
@@ -57,6 +62,7 @@ def render_home_page(jobs: list[JobState], public_base_url: str) -> str:
     .job-top {{ display:flex; justify-content:space-between; align-items:center; gap:12px; }}
     .badge {{ font-size:11px; font-weight:700; padding:3px 9px; border-radius:999px; }}
     .job-msg {{ font-size:13px; color:#cbd5e1; margin-top:6px; }}
+    .job-players {{ font-size:13px; color:var(--accent); margin-top:6px; }}
     .job-meta {{ font-size:12px; color:var(--muted); margin-top:4px; }}
     .muted {{ color: var(--muted); font-size: 14px; }}
     code {{ background:#0f172a; padding:2px 6px; border-radius:5px; color:var(--gold); }}
@@ -74,6 +80,8 @@ def render_home_page(jobs: list[JobState], public_base_url: str) -> str:
         <input name="source" required placeholder="https://www.youtube.com/watch?v=..." />
         <label>Título del partido</label>
         <input name="title" value="Club Atlético Norte — Análisis" />
+        <label>Sigla/Nombre del club en el marcador</label>
+        <input name="team_name_on_scoreboard" value="NORTE" />
         <label>Jugadores (JSON)</label>
         <textarea name="players" rows="3">[{{"name":"Jugador Demo","number":"10","team":"Club Atlético Norte","position":"Alero","shoes":"Zapatillas blancas de básquet","arrow_color":"#FFD23C"}}]</textarea>
         <label>Períodos opcionales (JSON `[{{"label":"P2","start_sec":609,"end_sec":1106}}]` o vacío para todo)</label>
@@ -94,6 +102,7 @@ def render_home_page(jobs: list[JobState], public_base_url: str) -> str:
       const payload = {{
         source: fd.get("source"),
         title: fd.get("title"),
+        team_name_on_scoreboard: fd.get("team_name_on_scoreboard") || "NORTE",
         players: JSON.parse(fd.get("players") || "[]"),
         periods: JSON.parse(fd.get("periods") || "[]")
       }};

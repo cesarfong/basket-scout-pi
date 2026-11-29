@@ -107,6 +107,11 @@ def test_completed_game_dashboard_and_mcp_tools(tmp_path: Path) -> None:
     )
 
     with TestClient(app) as client:
+        r_home = client.get("/")
+        assert r_home.status_code == 200
+        assert "#10 Jugador Demo" in r_home.text
+        assert "NORTE" in r_home.text
+
         r_dash = client.get(f"/games/{job_id}")
         assert r_dash.status_code == 200
         assert "Coast-to-coast de Jugador #10" in r_dash.text

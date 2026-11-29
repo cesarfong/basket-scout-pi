@@ -107,6 +107,8 @@ def create_mcp_server(job_manager: JobManager) -> MCPServer:
             {
                 "job_id": j.job_id,
                 "title": j.title,
+                "club": j.request.team_name_on_scoreboard,
+                "players": [f"#{p.number} {p.name}" for p in j.request.players],
                 "stage": j.stage.value,
                 "progress_pct": j.progress_pct,
                 "created_at": j.created_at,
