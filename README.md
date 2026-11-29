@@ -18,8 +18,8 @@ cp .env.example .env
 Edita `.env`:
 ```env
 GEMINI_API_KEY=tu_api_key_aqui
-GEMINI_SCAN_MODEL=gemini-2.5-flash
-GEMINI_AUDIT_MODEL=gemini-2.5-pro
+GEMINI_SCAN_MODEL=gemini-3.8-flash
+GEMINI_AUDIT_MODEL=gemini-4-carbon
 HOST=0.0.0.0
 PORT=8080
 PUBLIC_BASE_URL=http://localhost:8080

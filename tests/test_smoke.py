@@ -22,8 +22,8 @@ from app.models import (
 def _test_settings(tmp_path: Path) -> Settings:
     return Settings(
         gemini_api_key="",
-        gemini_scan_model="gemini-2.5-flash",
-        gemini_audit_model="gemini-2.5-pro",
+        gemini_scan_model="gemini-3.8-flash",
+        gemini_audit_model="gemini-4-carbon",
         host="127.0.0.1",
         port=8080,
         public_base_url="http://localhost:8080",

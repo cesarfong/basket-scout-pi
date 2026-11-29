@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import httpx
 import pytest
 
 from app import pipeline
@@ -118,6 +119,25 @@ def test_rebounds_and_defense_still_count_for_every_tracked_player() -> None:
     stats = {s.number: s for s in pipeline.compute_player_stats(_players(), plays, 1)}
     assert (stats["10"].rebounds, stats["10"].steals_blocks) == (1, 1)
     assert (stats["7"].rebounds, stats["7"].steals_blocks) == (0, 1)
+
+
+# --------------------------------------------------------------------- gemini errors
+
+
+def test_retired_model_404_tells_user_which_setting_to_update(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    request = httpx.Request("POST", "https://example.test")
+    response = httpx.Response(404, text="models/old-model is no longer available", request=request)
+    monkeypatch.setattr(pipeline.httpx, "post", lambda *a, **kw: response)
+
+    with pytest.raises(RuntimeError) as err:
+        pipeline._gemini_generate_json("key", "old-model", "prompt", [])
+
+    message = str(err.value)
+    assert "old-model" in message
+    assert "GEMINI_SCAN_MODEL" in message and "GEMINI_AUDIT_MODEL" in message
+    assert "no longer available" in message
 
 
 # --------------------------------------------------------------------- scan coverage

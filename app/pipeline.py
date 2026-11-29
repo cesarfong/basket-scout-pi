@@ -372,6 +372,12 @@ def _gemini_generate_json(
                 "Verifica que estés usando una API key estándar de Google AI Studio (empieza con AIza...) "
                 "o que el proyecto tenga facturación/cuota activa. Detalle: " + detail
             ) from exc
+        if resp.status_code == 404:
+            raise RuntimeError(
+                f"Gemini API devolvió 404 para el modelo {model}: no existe o fue retirado. "
+                "Actualiza GEMINI_SCAN_MODEL / GEMINI_AUDIT_MODEL en tu .env con un modelo vigente "
+                "(ver https://ai.google.dev/gemini-api/docs/models). Detalle: " + detail
+            ) from exc
         raise RuntimeError(
             f"Error HTTP {resp.status_code} de Gemini API ({model}): {detail}"
         ) from exc
