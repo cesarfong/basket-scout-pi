@@ -417,8 +417,9 @@ def _audit_with_gemini(
             f"Detectando dirección de aro y canastas en {label}...",
         )
         candidates_by_sec: dict[int, str] = {}
-        total_batches = max(1, (len(sheets) + 5) // 6)
-        for b_num, b_start in enumerate(range(0, len(sheets), 6), start=1):
+        batch_starts = range(0, max(1, len(sheets) - 1), 5)
+        total_batches = len(batch_starts)
+        for b_num, b_start in enumerate(batch_starts, start=1):
             batch = sheets[b_start : b_start + 6]
             stage1_prompt = (
                 f"Analyze these basketball storyboard contact sheets for period {label} "
