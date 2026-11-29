@@ -58,12 +58,12 @@ class Settings:
             gemini_scan_model=(
                 os.getenv("GEMINI_SCAN_MODEL", "").strip()
                 or legacy_model
-                or "gemini-2.5-flash"
+                or "gemini-3.8-flash"
             ),
             gemini_audit_model=(
                 os.getenv("GEMINI_AUDIT_MODEL", "").strip()
                 or legacy_model
-                or "gemini-2.5-pro"
+                or "gemini-4-carbon"
             ),
             host=os.getenv("HOST", "0.0.0.0").strip(),
             port=port,

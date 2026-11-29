@@ -23,7 +23,7 @@ Cuando se sube un período completo (10–15 min) a un LLM web convencional, ocu
 | **Detección anclada al marcador** | Nunca se "adivinan" canastas por movimiento: primero se detecta cada incremento real del marcador (`+1`, `+2`, `+3`) en los storyboards. |
 | **Zoom 2.5x sobre el aro ofensivo** | Para cada incremento del marcador, se recorta el 65 % del ancho hacia el aro atacado (`LEFT` o `RIGHT`) generando una grilla `3x3` de 9 frames (~8 s). |
 | **Regla estricta Puntos vs. Asistencias** | Solo se cuentan puntos directos si el zoom 2.5x muestra al jugador rastreado soltando el balón que entra al aro; si pasa al anotador, se registra como `ASISTENCIA`. |
-| **Separación de modelos (Dual-Model)** | `GEMINI_SCAN_MODEL` (`gemini-2.5-flash`) escanea storyboards de bajo costo; `GEMINI_AUDIT_MODEL` (`gemini-2.5-pro`) audita las grillas con zoom 2.5x. |
+| **Separación de modelos (Dual-Model)** | `GEMINI_SCAN_MODEL` (`gemini-3.8-flash`) escanea storyboards de bajo costo; `GEMINI_AUDIT_MODEL` (`gemini-4-carbon`) audita las grillas con zoom 2.5x. |
 | **Cero imágenes/videos en el chat MCP** | Las tools MCP (`get_job_status`, `get_game_summary`) devuelven únicamente texto/JSON estructurado y la URL de FastAPI para reproducir los MP4 en navegador. |
 
 ---
