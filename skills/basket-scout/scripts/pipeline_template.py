@@ -85,8 +85,8 @@ def download_periods_hls(youtube_url: str, periods: list, work_dir: str) -> None
         tmp_dir = os.path.join(work_dir, "tmp_" + os.path.splitext(fname)[0])
         os.makedirs(tmp_dir, exist_ok=True)
 
-        v_sel = [(i, u) for i, (s, e, u) in enumerate(v_segs) if e >= start_sec and s <= end_sec]
-        a_sel = [(i, u) for i, (s, e, u) in enumerate(a_segs) if e >= start_sec and s <= end_sec]
+        v_sel = [(i, u) for i, (s, e, u) in enumerate(v_segs) if e > start_sec and s < end_sec]
+        a_sel = [(i, u) for i, (s, e, u) in enumerate(a_segs) if e > start_sec and s < end_sec]
 
         v_files, a_files = {}, {}
         with ThreadPoolExecutor(max_workers=24) as ex:
