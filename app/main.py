@@ -8,6 +8,7 @@ from pathlib import Path
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse
+from mcp.server.transport_security import TransportSecuritySettings
 
 from app.config import Settings
 from app.jobs import JobBusyError, JobManager
@@ -21,7 +22,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or Settings.from_env()
     manager = JobManager(cfg)
     mcp = create_mcp_server(manager)
-    mcp_app = mcp.streamable_http_app()
+    mcp_app = mcp.streamable_http_app(
+        streamable_http_path="/mcp",
+        stateless_http=True,
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=False
+        ),
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -114,7 +121,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         headers = {"Content-Disposition": disposition} if disposition else None
         return FileResponse(path=file_path, media_type="video/mp4", headers=headers)
 
-    app.mount("/mcp", mcp_app)
+    app.mount("/", mcp_app)
     return app
 
 
