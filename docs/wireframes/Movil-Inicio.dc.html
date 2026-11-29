@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Basket Scout — Inicio (móvil)</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&amp;family=Inter:wght@400;500;600;700&amp;display=swap">
+<style>
+body{margin:0;background:#0b1120}
+a{color:#38bdf8}a:hover{color:#7dd3fc}
+input::placeholder{color:#7c8ba1}
+</style>
+</helmet>
+<div style="width: 390px; height: 2200px; overflow: hidden; box-sizing: border-box; background: #0b1120; color: #f1f5f9; font-family: Inter, system-ui, sans-serif; font-size: 14px; display: flex; flex-direction: column;">
+
+  <header style="display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid #1e293b; background: #0d1527;">
+    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#ffd23c" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M2 12h20M12 2v20M5 5c3 3 3 11 0 14M19 5c-3 3-3 11 0 14"></path></svg>
+    <span style="font-family: 'Barlow Condensed', sans-serif; font-weight: 700; font-size: 22px; flex-grow: 1;">BASKET SCOUT</span>
+    <button type="button" aria-label="Endpoint MCP" style="border: 1px solid #334155; background: #0f172a; color: #94a3b8; border-radius: 999px; padding: 6px 10px; font-size: 12px; display: flex; align-items: center; gap: 6px;"><span style="width: 8px; height: 8px; border-radius: 999px; background: #10b981;"></span>MCP</button>
+  </header>
+
+  <div role="tablist" aria-label="Secciones" style="display: flex; margin: 14px 16px 0; background: #111a2e; border: 1px solid #1e293b; border-radius: 12px; padding: 4px;">
+    <button type="button" role="tab" aria-selected="true" style="flex: 1 1 0; border: none; background: #1e293b; color: #f1f5f9; font-weight: 600; border-radius: 9px; padding: 11px; font-size: 14px;">Nuevo análisis</button>
+    <button type="button" role="tab" aria-selected="false" style="flex: 1 1 0; border: none; background: transparent; color: #cbd5e1; border-radius: 9px; padding: 11px; font-size: 14px;">Partidos (4)</button>
+  </div>
+
+  <div style="padding: 18px 16px 24px; display: flex; flex-direction: column; gap: 14px;">
+    <div>
+      <h1 style="margin: 0; font-family: 'Barlow Condensed', sans-serif; font-weight: 700; font-size: 32px;">Analizar un partido</h1>
+      <p style="margin: 4px 0 0; color: #94a3b8;">Link, jugadores y listo: clips anotados para WhatsApp.</p>
+    </div>
+
+    <a href="Movil-Progreso.dc.html" style="display: flex; align-items: center; gap: 12px; background: #111a2e; border: 1px solid #38bdf8; border-radius: 12px; padding: 12px 14px; text-decoration: none; color: #f1f5f9;">
+      <div style="flex-grow: 1; display: flex; flex-direction: column; gap: 6px;">
+        <span style="font-size: 12px; color: #38bdf8; font-weight: 700;">EN CURSO · 62%</span>
+        <span style="font-weight: 600;">Norte vs. Este</span>
+        <div style="height: 5px; background: #1e293b; border-radius: 999px; overflow: hidden;"><div style="width: 62%; height: 100%; background: #38bdf8;"></div></div>
+      </div>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg>
+    </a>
+
+    <section style="background: #111a2e; border: 1px solid #1e293b; border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 10px;">
+      <div style="display: flex; align-items: center; gap: 10px;">
+        <span style="width: 24px; height: 24px; border-radius: 999px; background: #38bdf8; color: #0b1120; font-weight: 700; display: flex; align-items: center; justify-content: center; font-size: 12px;">1</span>
+        <h2 style="margin: 0; font-size: 16px;">Video</h2>
+      </div>
+      <label for="msrc" style="font-size: 13px; color: #cbd5e1;">Link de YouTube o ruta del MP4</label>
+      <input id="msrc" type="text" placeholder="https://youtu.be/…" style="background: #0f172a; color: #f1f5f9; border: 1px solid #334155; border-radius: 10px; padding: 13px 12px; font-size: 16px;">
+      <label for="mttl" style="font-size: 13px; color: #cbd5e1;">Título del partido</label>
+      <input id="mttl" type="text" placeholder="Norte vs. Sur — Fecha 3" style="background: #0f172a; color: #f1f5f9; border: 1px solid #334155; border-radius: 10px; padding: 13px 12px; font-size: 16px;">
+      <label for="msb" style="font-size: 13px; color: #cbd5e1;">Sigla en el marcador</label>
+      <input id="msb" type="text" placeholder="NORTE" style="background: #0f172a; color: #f1f5f9; border: 1px solid #334155; border-radius: 10px; padding: 13px 12px; font-size: 16px;">
+    </section>
+
+    <section style="background: #111a2e; border: 1px solid #1e293b; border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 10px;">
+      <div style="display: flex; align-items: center; gap: 10px;">
+        <span style="width: 24px; height: 24px; border-radius: 999px; background: #38bdf8; color: #0b1120; font-weight: 700; display: flex; align-items: center; justify-content: center; font-size: 12px;">2</span>
+        <h2 style="margin: 0; font-size: 16px; flex-grow: 1;">Jugadores</h2>
+        <span style="font-size: 12px; color: #94a3b8;">2</span>
+      </div>
+      <div style="display: flex; align-items: center; gap: 12px; background: #0f172a; border: 1px solid #1e293b; border-radius: 12px; padding: 10px 12px;">
+        <div style="width: 42px; height: 42px; border-radius: 10px; border: 2px solid #ffd23c; display: flex; align-items: center; justify-content: center; font-family: 'Barlow Condensed', sans-serif; font-weight: 700; font-size: 20px; color: #ffd23c;">#10</div>
+        <div style="flex-grow: 1; min-width: 0;">
+          <div style="font-weight: 600;">Jugador Demo</div>
+          <div style="font-size: 12px; color: #94a3b8;">Camiseta azul · Zapatillas blancas</div>
+        </div>
+        <button type="button" aria-label="Editar a Jugador Demo" style="width: 44px; height: 44px; border: 1px solid #334155; background: transparent; color: #cbd5e1; border-radius: 10px; display: flex; align-items: center; justify-content: center;"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"></path></svg></button>
+      </div>
+      <div style="display: flex; align-items: center; gap: 12px; background: #0f172a; border: 1px solid #1e293b; border-radius: 12px; padding: 10px 12px;">
+        <div style="width: 42px; height: 42px; border-radius: 10px; border: 2px solid #38bdf8; display: flex; align-items: center; justify-content: center; font-family: 'Barlow Condensed', sans-serif; font-weight: 700; font-size: 20px; color: #38bdf8;">#7</div>
+        <div style="flex-grow: 1; min-width: 0;">
+          <div style="font-weight: 600;">Jugador Dos</div>
+          <div style="font-size: 12px; color: #94a3b8;">Camiseta azul · Zapatillas negras</div>
+        </div>
+        <button type="button" aria-label="Editar a Jugador Dos" style="width: 44px; height: 44px; border: 1px solid #334155; background: transparent; color: #cbd5e1; border-radius: 10px; display: flex; align-items: center; justify-content: center;"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"></path></svg></button>
+      </div>
+      <button type="button" style="border: 1px dashed #334155; background: transparent; color: #38bdf8; border-radius: 12px; padding: 13px; font-size: 14px; font-weight: 600;">+ Agregar jugador</button>
+    </section>
+
+    <section style="background: #111a2e; border: 1px solid #38bdf8; border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 10px;">
+      <div style="display: flex; align-items: center; justify-content: space-between;">
+        <h2 style="margin: 0; font-size: 16px;">Nuevo jugador</h2>
+        <span style="font-size: 12px; color: #94a3b8;">Hoja inferior</span>
+      </div>
+      <div style="display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 10px;">
+        <div style="display: flex; flex-direction: column; gap: 5px;"><label for="mpn" style="font-size: 12px; color: #cbd5e1;">Nombre</label><input id="mpn" type="text" placeholder="Nombre" style="background: #0f172a; color: #f1f5f9; border: 1px solid #334155; border-radius: 10px; padding: 12px; font-size: 16px; min-width: 0;"></div>
+        <div style="display: flex; flex-direction: column; gap: 5px;"><label for="mpd" style="font-size: 12px; color: #cbd5e1;">Dorsal</label><input id="mpd" type="text" placeholder="7" style="background: #0f172a; color: #f1f5f9; border: 1px solid #334155; border-radius: 10px; padding: 12px; font-size: 16px; min-width: 0;"></div>
+      </div>
+      <label for="mpu" style="font-size: 12px; color: #cbd5e1;">Camiseta</label>
+      <input id="mpu" type="text" placeholder="Azul con números blancos" style="background: #0f172a; color: #f1f5f9; border: 1px solid #334155; border-radius: 10px; padding: 12px; font-size: 16px;">
+      <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;">
+        <div style="display: flex; flex-direction: column; gap: 5px;"><label for="mpz" style="font-size: 12px; color: #cbd5e1;">Zapatillas</label><input id="mpz" type="text" placeholder="Negras" style="background: #0f172a; color: #f1f5f9; border: 1px solid #334155; border-radius: 10px; padding: 12px; font-size: 16px; min-width: 0;"></div>
+        <div style="display: flex; flex-direction: column; gap: 5px;"><label for="mpm" style="font-size: 12px; color: #cbd5e1;">Medias</label><input id="mpm" type="text" placeholder="Blancas" style="background: #0f172a; color: #f1f5f9; border: 1px solid #334155; border-radius: 10px; padding: 12px; font-size: 16px; min-width: 0;"></div>
+      </div>
+      <span style="font-size: 12px; color: #cbd5e1;">Color de flecha</span>
+      <div role="radiogroup" aria-label="Color de flecha" style="display: flex; gap: 10px;">
+        <button type="button" aria-label="Amarillo (en uso)" style="width: 44px; height: 44px; border-radius: 10px; background: #ffd23c; border: 2px solid #0f172a; opacity: 0.35;"></button>
+        <button type="button" aria-label="Celeste (en uso)" style="width: 44px; height: 44px; border-radius: 10px; background: #38bdf8; border: 2px solid #0f172a; opacity: 0.35;"></button>
+        <button type="button" aria-label="Verde" style="width: 44px; height: 44px; border-radius: 10px; background: #34d399; border: 2px solid #f1f5f9;"></button>
+        <button type="button" aria-label="Naranja" style="width: 44px; height: 44px; border-radius: 10px; background: #fb923c; border: 2px solid #0f172a;"></button>
+        <button type="button" aria-label="Rosa" style="width: 44px; height: 44px; border-radius: 10px; background: #f472b6; border: 2px solid #0f172a;"></button>
+      </div>
+      <button type="button" style="border: none; background: #f1f5f9; color: #0b1120; font-weight: 700; border-radius: 10px; padding: 13px; font-size: 14px;">Guardar jugador</button>
+    </section>
+
+    <section style="background: #111a2e; border: 1px solid #1e293b; border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 10px;">
+      <div style="display: flex; align-items: center; gap: 10px;">
+        <span style="width: 24px; height: 24px; border-radius: 999px; background: #38bdf8; color: #0b1120; font-weight: 700; display: flex; align-items: center; justify-content: center; font-size: 12px;">3</span>
+        <h2 style="margin: 0; font-size: 16px; flex-grow: 1;">Períodos</h2>
+        <span style="font-size: 12px; color: #94a3b8;">Opcional</span>
+      </div>
+      <div role="radiogroup" aria-label="Alcance" style="display: flex; background: #0f172a; border: 1px solid #1e293b; border-radius: 10px; padding: 4px; gap: 4px;">
+        <button type="button" style="flex: 1 1 0; border: none; background: transparent; color: #cbd5e1; border-radius: 7px; padding: 10px; font-size: 13px;">Todo el video</button>
+        <button type="button" style="flex: 1 1 0; border: none; background: #1e293b; color: #f1f5f9; font-weight: 600; border-radius: 7px; padding: 10px; font-size: 13px;">Algunos</button>
+      </div>
+      <div style="display: flex; align-items: center; gap: 10px; background: #0f172a; border: 1px solid #1e293b; border-radius: 10px; padding: 10px 12px;">
+        <strong style="width: 30px;">P2</strong><span style="flex-grow: 1; color: #cbd5e1;">10:09 → 18:26</span>
+        <button type="button" aria-label="Quitar P2" style="width: 44px; height: 44px; border: none; background: transparent; color: #94a3b8; font-size: 18px;">×</button>
+      </div>
+      <div style="display: flex; align-items: center; gap: 10px; background: #0f172a; border: 1px solid #1e293b; border-radius: 10px; padding: 10px 12px;">
+        <strong style="width: 30px;">P4</strong><span style="flex-grow: 1; color: #cbd5e1;">32:40 → 41:05</span>
+        <button type="button" aria-label="Quitar P4" style="width: 44px; height: 44px; border: none; background: transparent; color: #94a3b8; font-size: 18px;">×</button>
+      </div>
+      <button type="button" style="align-self: flex-start; border: none; background: transparent; color: #38bdf8; font-weight: 600; padding: 8px 0; font-size: 14px;">+ Agregar período</button>
+    </section>
+
+    <a href="Movil-Progreso.dc.html" style="display: flex; align-items: center; justify-content: center; gap: 8px; background: #38bdf8; color: #0b1120; font-weight: 700; border-radius: 12px; padding: 16px; text-decoration: none; font-size: 16px;">Iniciar análisis<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"></path></svg></a>
+    <p style="margin: 0; text-align: center; font-size: 12px; color: #94a3b8;">Puedes cerrar la app: el análisis sigue en la Raspberry Pi.</p>
+
+    <section style="display: flex; flex-direction: column; gap: 8px; margin-top: 6px;">
+      <h2 style="margin: 0; font-size: 16px;">Últimos partidos</h2>
+      <a href="Movil-Dashboard.dc.html" style="display: flex; align-items: center; gap: 10px; background: #111a2e; border: 1px solid #1e293b; border-radius: 12px; padding: 12px 14px; text-decoration: none; color: #f1f5f9;">
+        <div style="flex-grow: 1;"><div style="font-weight: 600;">Norte vs. Sur — Fecha 3</div><div style="font-size: 12px; color: #94a3b8;">14 jugadas · ayer</div></div>
+        <span style="font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 999px; background: rgba(16,185,129,0.14); color: #34d399;">LISTO</span>
+      </a>
+      <a href="Movil-Inicio.dc.html" style="display: flex; align-items: center; gap: 10px; background: #111a2e; border: 1px solid #1e293b; border-radius: 12px; padding: 12px 14px; text-decoration: none; color: #f1f5f9;">
+        <div style="flex-grow: 1;"><div style="font-weight: 600;">Amistoso Sub-15</div><div style="font-size: 12px; color: #fca5a5;">No se pudo descargar el video</div></div>
+        <span style="font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 999px; background: rgba(248,113,113,0.14); color: #f87171;">ERROR</span>
+      </a>
+    </section>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":2200}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

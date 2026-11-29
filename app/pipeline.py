@@ -347,7 +347,7 @@ def _gemini_generate_json(
 
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{model}:generateContent?key={api_key}"
+        f"{model}:generateContent"
     )
     payload = {
         "contents": [{"parts": parts}],
@@ -356,8 +356,25 @@ def _gemini_generate_json(
             "responseMimeType": "application/json",
         },
     }
-    resp = httpx.post(url, json=payload, timeout=180)
-    resp.raise_for_status()
+    resp = httpx.post(
+        url,
+        json=payload,
+        headers={"x-goog-api-key": api_key},
+        timeout=180,
+    )
+    try:
+        resp.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        detail = resp.text[:400]
+        if resp.status_code == 402:
+            raise RuntimeError(
+                f"Gemini API devolvió 402 Payment Required para {model}. "
+                "Verifica que estés usando una API key estándar de Google AI Studio (empieza con AIza...) "
+                "o que el proyecto tenga facturación/cuota activa. Detalle: " + detail
+            ) from exc
+        raise RuntimeError(
+            f"Error HTTP {resp.status_code} de Gemini API ({model}): {detail}"
+        ) from exc
     data = resp.json()
     text = data["candidates"][0]["content"]["parts"][0]["text"]
     cleaned = re.sub(r"^```json\s*|\s*```$", "", text.strip())

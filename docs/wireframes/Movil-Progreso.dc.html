@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Basket Scout — Progreso (móvil)</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&amp;family=Inter:wght@400;500;600;700&amp;display=swap">
+<style>
+body{margin:0;background:#0b1120}
+a{color:#38bdf8}a:hover{color:#7dd3fc}
+</style>
+</helmet>
+<div style="width: 390px; height: 1240px; overflow: hidden; box-sizing: border-box; background: #0b1120; color: #f1f5f9; font-family: Inter, system-ui, sans-serif; font-size: 14px; display: flex; flex-direction: column;">
+
+  <header style="display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid #1e293b; background: #0d1527;">
+    <a href="Movil-Inicio.dc.html" aria-label="Volver" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; color: #f1f5f9;"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 6l-6 6 6 6"></path></svg></a>
+    <span style="font-weight: 600; flex-grow: 1;">Análisis en curso</span>
+    <span style="font-size: 12px; color: #94a3b8; padding-right: 8px;">Actualiza c/4 s</span>
+  </header>
+
+  <div style="padding: 18px 16px 24px; display: flex; flex-direction: column; gap: 16px;">
+    <div>
+      <h1 style="margin: 0; font-family: 'Barlow Condensed', sans-serif; font-weight: 700; font-size: 32px;">Norte vs. Este</h1>
+      <p style="margin: 4px 0 0; color: #94a3b8; font-size: 13px;">NORTE · #10 Jugador Demo · P2, P4</p>
+    </div>
+
+    <section style="background: #111a2e; border: 1px solid #1e293b; border-radius: 14px; padding: 18px; display: flex; flex-direction: column; gap: 12px;">
+      <div style="display: flex; align-items: baseline; gap: 12px;">
+        <span style="font-family: 'Barlow Condensed', sans-serif; font-weight: 700; font-size: 56px; line-height: 1; color: #ffd23c;">62%</span>
+        <span style="font-weight: 600;">Auditando jugadas con zoom 2.5×</span>
+      </div>
+      <div style="height: 10px; background: #0f172a; border-radius: 999px; overflow: hidden;" role="progressbar" aria-label="Avance" aria-valuenow="62" aria-valuemin="0" aria-valuemax="100"><div style="width: 62%; height: 100%; background: #38bdf8;"></div></div>
+      <span style="color: #cbd5e1; font-size: 13px;">Subida del marcador 9 de 14 · P4 · YT 35:12</span>
+    </section>
+
+    <section style="background: #111a2e; border: 1px solid #1e293b; border-radius: 14px; padding: 18px;">
+      <ol style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column;">
+        <li style="display: flex; gap: 12px;">
+          <div style="display: flex; flex-direction: column; align-items: center;"><span style="width: 28px; height: 28px; border-radius: 999px; background: #10b981; color: #0b1120; display: flex; align-items: center; justify-content: center;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg></span><span style="width: 2px; flex-grow: 1; min-height: 18px; background: #10b981;"></span></div>
+          <div style="padding-bottom: 16px;"><div style="font-weight: 600;">Descarga del video</div><div style="font-size: 12px; color: #94a3b8;">HLS 720p · 1 min 40 s</div></div>
+        </li>
+        <li style="display: flex; gap: 12px;">
+          <div style="display: flex; flex-direction: column; align-items: center;"><span style="width: 28px; height: 28px; border-radius: 999px; background: #10b981; color: #0b1120; display: flex; align-items: center; justify-content: center;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg></span><span style="width: 2px; flex-grow: 1; min-height: 18px; background: #38bdf8;"></span></div>
+          <div style="padding-bottom: 16px;"><div style="font-weight: 600;">Storyboards cada 3 s</div><div style="font-size: 12px; color: #94a3b8;">14 subidas del marcador detectadas</div></div>
+        </li>
+        <li style="display: flex; gap: 12px;">
+          <div style="display: flex; flex-direction: column; align-items: center;"><span style="width: 28px; height: 28px; border-radius: 999px; border: 3px solid #38bdf8; box-sizing: border-box; display: flex; align-items: center; justify-content: center;"><span style="width: 9px; height: 9px; border-radius: 999px; background: #38bdf8;"></span></span><span style="width: 2px; flex-grow: 1; min-height: 18px; background: #334155;"></span></div>
+          <div style="padding-bottom: 16px;"><div style="font-weight: 600; color: #38bdf8;">Auditoría frame a frame</div><div style="font-size: 12px; color: #cbd5e1;">9 de 14 jugadas revisadas</div></div>
+        </li>
+        <li style="display: flex; gap: 12px;">
+          <div style="display: flex; flex-direction: column; align-items: center;"><span style="width: 28px; height: 28px; border-radius: 999px; border: 2px solid #334155; box-sizing: border-box; color: #94a3b8; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700;">4</span><span style="width: 2px; flex-grow: 1; min-height: 18px; background: #334155;"></span></div>
+          <div style="padding-bottom: 16px;"><div style="font-weight: 600; color: #cbd5e1;">Render de clips</div><div style="font-size: 12px; color: #94a3b8;">Banner, flecha y resumen MP4</div></div>
+        </li>
+        <li style="display: flex; gap: 12px;">
+          <div><span style="width: 28px; height: 28px; border-radius: 999px; border: 2px solid #334155; box-sizing: border-box; color: #94a3b8; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700;">5</span></div>
+          <div><div style="font-weight: 600; color: #cbd5e1;">Listo</div><div style="font-size: 12px; color: #94a3b8;">Abre el dashboard automáticamente</div></div>
+        </li>
+      </ol>
+    </section>
+
+    <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;">
+      <div style="background: #111a2e; border: 1px solid #1e293b; border-radius: 12px; padding: 12px;"><div style="font-family: 'Barlow Condensed', sans-serif; font-weight: 700; font-size: 28px; color: #ffd23c;">9</div><div style="font-size: 12px; color: #94a3b8;">Jugadas verificadas</div></div>
+      <div style="background: #111a2e; border: 1px solid #1e293b; border-radius: 12px; padding: 12px;"><div style="font-family: 'Barlow Condensed', sans-serif; font-weight: 700; font-size: 28px; color: #ffd23c;">2</div><div style="font-size: 12px; color: #94a3b8;">Descartadas</div></div>
+    </div>
+
+    <section style="background: #111a2e; border: 1px solid #1e293b; border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 8px;">
+      <h2 style="margin: 0; font-size: 15px;">Registro</h2>
+      <div style="font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: #cbd5e1; display: flex; flex-direction: column; gap: 6px;">
+        <span><span style="color: #94a3b8;">12:41</span> Auditando +2 en YT 35:12</span>
+        <span><span style="color: #94a3b8;">12:40</span> ASISTENCIA #10 → #7</span>
+        <span><span style="color: #94a3b8;">12:38</span> +3 en 33:50 no es de #10</span>
+      </div>
+    </section>
+
+    <a href="Movil-Dashboard.dc.html" style="text-align: center; border: 1px solid #334155; border-radius: 12px; padding: 14px; text-decoration: none; font-weight: 600;">Ver estado “Listo” (prototipo) →</a>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":1240}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>
