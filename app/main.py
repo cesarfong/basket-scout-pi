@@ -10,7 +10,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse
 
 from app.config import Settings
-from app.jobs import JobManager
+from app.jobs import JobBusyError, JobManager
 from app.mcp_server import create_mcp_server
 from app.models import AnalyzeGameRequest
 from app.templates import render_game_dashboard, render_home_page
@@ -68,9 +68,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Job not found")
         return state.model_dump()
 
+    @app.post("/api/games/{job_id}/cancel")
+    def cancel_game(job_id: str) -> dict:
+        state = manager.cancel(job_id)
+        if not state:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return {"job_id": state.job_id, "stage": state.stage.value}
+
+    @app.delete("/api/games/{job_id}")
+    def delete_game(job_id: str) -> dict:
+        try:
+            deleted = manager.delete(job_id)
+        except JobBusyError:
+            raise HTTPException(
+                status_code=409,
+                detail="El análisis sigue en curso o deteniéndose. Cancélalo y vuelve a intentar en unos segundos.",
+            )
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return {"job_id": job_id, "deleted": True}
+
     @app.get("/", response_class=HTMLResponse)
-    def home() -> str:
-        return render_home_page(manager.list_jobs(), cfg.public_base_url)
+    def home(from_job: str | None = Query(default=None, alias="from")) -> str:
+        source_job = manager.get_job(from_job) if from_job else None
+        return render_home_page(manager.list_jobs(), cfg.public_base_url, prefill=source_job)
 
     @app.get("/games/{job_id}", response_class=HTMLResponse)
     def game_dashboard(job_id: str) -> str:
