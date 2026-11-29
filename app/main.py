@@ -38,7 +38,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     manager = JobManager(cfg)
     mcp = create_mcp_server(manager)
     mcp_app = mcp.streamable_http_app(
-        transport_security=_mcp_transport_security(cfg.public_base_url)
+        streamable_http_path="/mcp",
+        stateless_http=True,
+        transport_security=_mcp_transport_security(cfg.public_base_url),
     )
 
     @asynccontextmanager

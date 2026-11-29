@@ -204,3 +204,24 @@ def test_completed_game_dashboard_and_mcp_tools(tmp_path: Path) -> None:
         mcp = app.state.mcp
         tools = {t.name: t for t in mcp._tool_manager.list_tools()}
         assert {"analyze_game", "get_job_status", "get_game_summary", "list_games"} <= set(tools)
+
+        # Verify live HTTP /mcp endpoint works with external Tailscale Host header
+        r_mcp = client.post(
+            "/mcp",
+            headers={
+                "Host": "gateway-host.tailcf81b1.ts.net:8443",
+                "Accept": "application/json, text/event-stream",
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test-client", "version": "1.0"},
+                },
+            },
+        )
+        assert r_mcp.status_code == 200
+        assert "basket-scout" in r_mcp.text
