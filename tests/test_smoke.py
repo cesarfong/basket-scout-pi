@@ -205,11 +205,11 @@ def test_completed_game_dashboard_and_mcp_tools(tmp_path: Path) -> None:
         tools = {t.name: t for t in mcp._tool_manager.list_tools()}
         assert {"analyze_game", "get_job_status", "get_game_summary", "list_games"} <= set(tools)
 
-        # Verify live HTTP /mcp endpoint works with external Tailscale Host header
+        # Verify live HTTP /mcp endpoint works with configured Host header
         r_mcp = client.post(
             "/mcp",
             headers={
-                "Host": "gateway-host.tailcf81b1.ts.net:8443",
+                "Host": "localhost:8080",
                 "Accept": "application/json, text/event-stream",
             },
             json={
@@ -225,3 +225,49 @@ def test_completed_game_dashboard_and_mcp_tools(tmp_path: Path) -> None:
         )
         assert r_mcp.status_code == 200
         assert "basket-scout" in r_mcp.text
+
+
+def test_bearer_token_and_subpath_prefix(tmp_path: Path) -> None:
+    settings = Settings(
+        gemini_api_key="",
+        gemini_scan_model="gemini-3.8-flash",
+        gemini_audit_model="gemini-4-carbon",
+        host="127.0.0.1",
+        port=8080,
+        public_base_url="https://gateway-host.tailcf81b1.ts.net/basket-scout",
+        data_dir=tmp_path,
+        ffmpeg_bin="ffmpeg",
+        api_token="super-secret-token",
+    )
+    app = create_app(settings)
+    with TestClient(app) as client:
+        assert client.get("/api/health").status_code == 200
+        assert client.get("/api/games").status_code == 401
+        assert client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"}).status_code == 401
+
+        auth = {"Authorization": "Bearer super-secret-token"}
+        assert client.get("/api/games", headers=auth).status_code == 200
+        r_mcp = client.post(
+            "/mcp",
+            headers={
+                **auth,
+                "Host": "gateway-host.tailcf81b1.ts.net",
+                "Accept": "application/json, text/event-stream",
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test-client", "version": "1.0"},
+                },
+            },
+        )
+        assert r_mcp.status_code == 200
+
+        r_home = client.get("/")
+        assert r_home.status_code == 200
+        assert '"/basket-scout/api/games"' in r_home.text
+        assert 'href="/basket-scout/"' in r_home.text

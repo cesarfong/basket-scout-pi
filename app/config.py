@@ -39,6 +39,7 @@ class Settings:
     public_base_url: str
     data_dir: Path
     ffmpeg_bin: str
+    api_token: str = ""
 
     @classmethod
     def from_env(cls, env_path: Path | None = None) -> "Settings":
@@ -70,4 +71,5 @@ class Settings:
             public_base_url=public_base_url,
             data_dir=data_dir,
             ffmpeg_bin=resolve_ffmpeg_bin(),
+            api_token=os.getenv("API_TOKEN", "").strip(),
         )

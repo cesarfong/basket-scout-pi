@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from pathlib import Path
+import secrets
 from urllib.parse import urlsplit
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from mcp.server.transport_security import TransportSecuritySettings
 
 from app.config import Settings
@@ -56,6 +57,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = cfg
     app.state.job_manager = manager
     app.state.mcp = mcp
+    base_path = urlsplit(cfg.public_base_url).path.rstrip("/")
+
+    if cfg.api_token:
+        @app.middleware("http")
+        async def bearer_auth_middleware(request: Request, call_next):
+            path = request.url.path
+            if path.startswith("/mcp") or path.startswith("/api/games"):
+                auth = request.headers.get("Authorization", "")
+                scheme, _, token = auth.partition(" ")
+                if scheme.lower() != "bearer" or not secrets.compare_digest(
+                    token.strip(), cfg.api_token
+                ):
+                    return JSONResponse(
+                        {"detail": "Unauthorized"},
+                        status_code=401,
+                        headers={"WWW-Authenticate": "Bearer"},
+                    )
+            return await call_next(request)
 
     @app.get("/api/health")
     def health() -> dict:
@@ -111,14 +130,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/", response_class=HTMLResponse)
     def home(from_job: str | None = Query(default=None, alias="from")) -> str:
         source_job = manager.get_job(from_job) if from_job else None
-        return render_home_page(manager.list_jobs(), cfg.public_base_url, prefill=source_job)
+        return render_home_page(
+            manager.list_jobs(),
+            cfg.public_base_url,
+            prefill=source_job,
+            base_path=base_path,
+        )
 
     @app.get("/games/{job_id}", response_class=HTMLResponse)
     def game_dashboard(job_id: str) -> str:
         state = manager.get_job(job_id)
         if not state:
             raise HTTPException(status_code=404, detail="Job not found")
-        return render_game_dashboard(state)
+        return render_game_dashboard(state, base_path=base_path)
 
     @app.get("/media/{job_id}/{filename}")
     def serve_media(

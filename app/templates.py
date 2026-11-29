@@ -544,8 +544,24 @@ def _job_card(job: JobState, queue_pos: int | None) -> str:
     )
 
 
+def _apply_base_path(rendered: str, base_path: str) -> str:
+    """Prefix root-relative app URLs when hosted under a subpath (e.g. /basket-scout)."""
+    bp = base_path.rstrip("/")
+    if not bp:
+        return rendered
+    return (
+        rendered.replace('href="/', f'href="{bp}/')
+        .replace('"/api/', f'"{bp}/api/')
+        .replace('"/games/', f'"{bp}/games/')
+        .replace('"/media/', f'"{bp}/media/')
+    )
+
+
 def render_home_page(
-    jobs: list[JobState], public_base_url: str, prefill: JobState | None = None
+    jobs: list[JobState],
+    public_base_url: str,
+    prefill: JobState | None = None,
+    base_path: str = "",
 ) -> str:
     """Render the home page with the game form (optionally pre-filled from a past job) and history."""
     queued = sorted((j for j in jobs if j.stage == JobStage.QUEUED), key=lambda j: j.created_at)
@@ -666,13 +682,16 @@ def render_home_page(
   </div>
 </main>"""
 
-    return _page(
-        "Basket Scout — Nuevo análisis",
-        body,
-        nav="new",
-        head_extra=_HOME_CSS,
-        mcp_url=f"{public_base_url}/mcp",
-        script=_HOME_JS.replace("__DATA__", _script_json(data)),
+    return _apply_base_path(
+        _page(
+            "Basket Scout — Nuevo análisis",
+            body,
+            nav="new",
+            head_extra=_HOME_CSS,
+            mcp_url=f"{public_base_url}/mcp",
+            script=_HOME_JS.replace("__DATA__", _script_json(data)),
+        ),
+        base_path,
     )
 
 
@@ -992,10 +1011,10 @@ renderNotes();
 """
 
 
-def render_game_dashboard(job: JobState) -> str:
+def render_game_dashboard(job: JobState, base_path: str = "") -> str:
     """Render the progress page, or the interactive multi-player dashboard once completed."""
     if not job.summary:
-        return _render_progress_page(job)
+        return _apply_base_path(_render_progress_page(job), base_path)
 
     summary = job.summary
     colors = {p.number: p.arrow_color for p in job.request.players}
@@ -1064,10 +1083,13 @@ def render_game_dashboard(job: JobState) -> str:
 </main>
 {mobile_dl}"""
 
-    return _page(
-        f"{summary.title} — Basket Scout",
-        body,
-        nav="games",
-        head_extra=_DASH_CSS,
-        script=_DASH_JS.replace("__DATA__", _script_json(data)),
+    return _apply_base_path(
+        _page(
+            f"{summary.title} — Basket Scout",
+            body,
+            nav="games",
+            head_extra=_DASH_CSS,
+            script=_DASH_JS.replace("__DATA__", _script_json(data)),
+        ),
+        base_path,
     )
