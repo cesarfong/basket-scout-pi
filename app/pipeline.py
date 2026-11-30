@@ -12,9 +12,9 @@ import stat
 import subprocess
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path, PureWindowsPath
@@ -926,12 +926,12 @@ def _audit_with_gemini(
         )
         audit_notes.extend(scan_notes)
         candidate_secs = sorted(direction_by_sec)
-
+        total_cands = len(candidate_secs)
+        audit_items: list[tuple[int, int, str, Path]] = []
         for c_idx, yt_sec in enumerate(candidate_secs, start=1):
             direction = direction_by_sec[yt_sec]
             zoom_path = zoom_dir / f"{label}_{yt_sec}.jpg"
             build_zoom_grid(pinfo["path"], pinfo["yt_offset"], yt_sec, direction, zoom_path)
-
             stage2_prompt = (
                 "You are an expert youth basketball video scout. Inspect this 3x3 2.5x-zoomed sequence "
                 f"from period {label} around YT {format_mmss(yt_sec)} (attacking {direction}).\n"
@@ -954,7 +954,32 @@ def _audit_with_gemini(
                 '  "keyframes": [{"t_sec": 2.0, "player_number": "31", "x_px": 640, "head_y": 280, "feet_y": 420}]\n'
                 '}'
             )
-            res = _vision_generate_json(settings, "audit", stage2_prompt, [zoom_path])
+            audit_items.append((c_idx, yt_sec, stage2_prompt, zoom_path))
+
+        stage2_results: dict[int, dict] = {}
+        if audit_items:
+            def _audit_one(prompt: str, path: Path) -> dict:
+                return _vision_generate_json(settings, "audit", prompt, [path])
+
+            with ThreadPoolExecutor(max_workers=min(3, len(audit_items))) as pool:
+                fut_map = {
+                    pool.submit(copy_context().run, _audit_one, prompt, z_path): (c_idx, yt_sec)
+                    for c_idx, yt_sec, prompt, z_path in audit_items
+                }
+                done_count = 0
+                for fut in as_completed(fut_map):
+                    c_idx, yt_sec = fut_map[fut]
+                    stage2_results[c_idx] = fut.result()
+                    done_count += 1
+                    pct = 58 + int(14 * done_count / total_cands)
+                    on_progress(
+                        JobStage.AUDITING,
+                        pct,
+                        f"Auditando jugada {done_count}/{total_cands} en {label} (YT {format_mmss(yt_sec)})...",
+                    )
+
+        for c_idx, yt_sec, _prompt, _z_path in audit_items:
+            res = stage2_results[c_idx]
             if not res.get("include_clip", False):
                 continue
 
