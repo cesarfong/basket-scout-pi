@@ -278,3 +278,18 @@ def test_youtube_cache_persists_and_restores_actual_offset(
     ]
     assert json.loads((cache_dir / "300_400.json").read_text(encoding="utf-8")) == {"yt_offset": 294.25}
 
+
+
+def test_dedupe_candidate_secs_collapses_same_basket_timestamps() -> None:
+    merged = pipeline._dedupe_candidate_secs({147: "RIGHT", 150: "RIGHT", 216: "RIGHT", 534: "RIGHT", 540: "RIGHT"})
+    assert merged == [150, 216, 540]
+
+
+def test_pick_original_hls_audio_avoids_dubbed_track() -> None:
+    formats = [
+        {"format_id": "234-1", "format_note": "English (auto-dubbed)", "url": "https://example.com/en.m3u8"},
+        {"format_id": "234-0", "format_note": "Spanish (original)", "url": "https://example.com/es.m3u8"},
+    ]
+    picked = pipeline._pick_original_hls_audio(formats)
+    assert picked is not None
+    assert picked["format_id"] == "234-0"

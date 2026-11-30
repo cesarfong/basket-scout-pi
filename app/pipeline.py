@@ -327,6 +327,26 @@ def _write_cached_offset(mp4_path: Path, offset: float) -> None:
         pending_meta.unlink(missing_ok=True)
 
 
+def _pick_original_hls_audio(formats: list[dict]) -> dict | None:
+    """Select the original-language HLS audio stream (avoiding YouTube auto-dubbed tracks)."""
+    hls_audio = [
+        f
+        for f in formats
+        if f.get("url") and str(f.get("format_id", "")).startswith(("234", "233"))
+    ]
+    if not hls_audio:
+        return None
+    for f in hls_audio:
+        note = str(f.get("format_note", "")).lower()
+        if "original" in note and "dubbed" not in note:
+            return f
+    for f in hls_audio:
+        note = str(f.get("format_note", "")).lower()
+        if "dubbed" not in note:
+            return f
+    return hls_audio[0]
+
+
 def prepare_period_videos(
     request: AnalyzeGameRequest,
     job_dir: Path,
@@ -394,9 +414,7 @@ def prepare_period_videos(
 
     formats = info.get("formats", [])
     v_fmt = next((f for f in formats if f.get("format_id") == "232"), None)
-    a_fmt = next((f for f in formats if f.get("format_id") == "234-1"), None) or next(
-        (f for f in formats if str(f.get("format_id", "")).startswith("234")), None
-    )
+    a_fmt = _pick_original_hls_audio(formats)
 
     if not v_fmt:
         raise RuntimeError("No se encontró el stream HLS 720p (format 232) para este video.")
@@ -787,6 +805,24 @@ def _scan_period_batches(
     return direction_by_sec, notes
 
 
+def _dedupe_candidate_secs(direction_by_sec: dict[int, str], min_gap_sec: int = 10) -> list[int]:
+    """Collapse nearby candidate timestamps (< min_gap_sec apart) into one play.
+
+    Adjacent storyboard tiles often report the same basket 3-6 seconds apart; keeping the
+    later timestamp ensures the 8-second pre-score zoom window still captures the full play.
+    """
+    ordered = sorted(direction_by_sec)
+    if not ordered:
+        return []
+    merged: list[int] = [ordered[0]]
+    for sec in ordered[1:]:
+        if sec - merged[-1] < min_gap_sec:
+            merged[-1] = sec
+        else:
+            merged.append(sec)
+    return merged
+
+
 def _norm_jersey(value: object) -> str | None:
     if value is None:
         return None
@@ -925,7 +961,7 @@ def _audit_with_gemini(
             on_progress,
         )
         audit_notes.extend(scan_notes)
-        candidate_secs = sorted(direction_by_sec)
+        candidate_secs = _dedupe_candidate_secs(direction_by_sec)
         total_cands = len(candidate_secs)
         audit_items: list[tuple[int, int, str, Path]] = []
         for c_idx, yt_sec in enumerate(candidate_secs, start=1):
