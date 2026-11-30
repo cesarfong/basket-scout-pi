@@ -540,7 +540,7 @@ def build_zoom_grid(
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 1280
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 720
-    font = load_cross_platform_font(16, bold=True)
+    font = load_cross_platform_font(22, bold=True)
 
     rel_end = max(1.0, yt_sec - yt_offset)
     rel_start = max(0.0, rel_end - 8.0)
@@ -548,7 +548,7 @@ def build_zoom_grid(
     x0 = 0 if attack_direction.upper() == "LEFT" else max(0, width - crop_w)
     x1 = x0 + crop_w
 
-    sheet = Image.new("RGB", (1278, 720), (10, 15, 28))
+    sheet = Image.new("RGB", (1920, 1080), (10, 15, 28))
     for i in range(9):
         _cancel_check.get()()
         t = rel_start + i * (8.0 / 8.0)
@@ -558,14 +558,14 @@ def build_zoom_grid(
             continue
         cropped = frame[0:height, x0:x1]
         rgb = cv2.cvtColor(cropped, cv2.COLOR_BGR2RGB)
-        tile = Image.fromarray(rgb).resize((426, 240), Image.Resampling.BICUBIC)
+        tile = Image.fromarray(rgb).resize((640, 360), Image.Resampling.BICUBIC)
         draw = ImageDraw.Draw(tile)
-        draw.rectangle([6, 6, 155, 28], fill=(15, 23, 42))
-        draw.text((10, 8), f"YT {format_mmss(yt_offset + t)}", fill=(56, 189, 248), font=font)
+        draw.rectangle([8, 8, 220, 38], fill=(15, 23, 42))
+        draw.text((14, 11), f"YT {format_mmss(yt_offset + t)}", fill=(56, 189, 248), font=font)
         r, c = divmod(i, 3)
-        sheet.paste(tile, (c * 426, r * 240))
+        sheet.paste(tile, (c * 640, r * 360))
     cap.release()
-    sheet.save(out_path, quality=82)
+    sheet.save(out_path, quality=88)
     return out_path
 
 
@@ -804,7 +804,14 @@ def _scan_period_batches(
             if isinstance(sec, (int, float)) and not isinstance(sec, bool):
                 direction_by_sec.setdefault(int(sec), direction)
 
-    if len({d for _, _, d in spans}) <= 1:
+    if request.periods and spans:
+        # A single quarter never switches rims mid-period; majority-vote removes noisy flips.
+        left_count = sum(1 for _, _, d in spans if d == "LEFT")
+        right_count = len(spans) - left_count
+        majority = "LEFT" if left_count > right_count else "RIGHT"
+        direction_by_sec = {sec: majority for sec in direction_by_sec}
+        notes = [f"{label}: equipo ataca aro {majority}"]
+    elif len({d for _, _, d in spans}) <= 1:
         notes = [f"{label}: equipo ataca aro {spans[0][2]}"] if spans else []
     else:
         notes = [
@@ -966,7 +973,8 @@ def _audit_with_gemini(
                 f"from period {label} around YT {format_mmss(yt_sec)} (attacking {direction}).\n"
                 f"Tracked players:\n{roster_desc}\n\n"
                 "NEVER confuse an assist/pass with a shot made by the tracked player. "
-                "Verify shoes, socks, and jersey number.\n"
+                "Verify shoes, socks, and jersey number (match by shoes+uniform+socks if the jersey number is partially occluded). "
+                "Set include_clip=true whenever ANY tracked player scores, assists, rebounds, defends, or has a clear coachable moment.\n"
                 "Report who released the made shot (scorer_number) and who delivered the "
                 "assisting pass (assist_number), tracked or not; use null when the frames "
                 "do not clearly show it.\n"
