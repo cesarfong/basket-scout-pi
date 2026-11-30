@@ -210,3 +210,71 @@ def test_scan_covers_every_storyboard_sheet_and_keeps_direction_per_batch(
     assert audited == [(300, "RIGHT"), (600, "RIGHT"), (900, "LEFT")]
     assert len(notes) == 3 and notes[-1].endswith("aro LEFT")
     assert plays == [] and len(stats) == 2
+
+
+def test_youtube_cache_persists_and_restores_actual_offset(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import json
+    import sys
+    import types
+    from app.models import PeriodRange
+
+    cache_dir = tmp_path / "cache" / "youtube" / "dQw4w9WgXcQ"
+    cache_dir.mkdir(parents=True)
+    cached_p1 = cache_dir / "100_200.mp4"
+    cached_p1.write_bytes(b"0" * 1_000_001)
+    (cache_dir / "100_200.json").write_text(json.dumps({"yt_offset": 96.5}), encoding="utf-8")
+
+    # Full-cache hit should restore persisted offset without invoking yt_dlp.
+    req_full = AnalyzeGameRequest(
+        source="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        periods=[PeriodRange(label="P1", start_sec=100, end_sec=200)],
+        players=_players(),
+    )
+    job1 = tmp_path / "jobs" / "job1"
+    out_full = pipeline.prepare_period_videos(req_full, job1, _settings(tmp_path), lambda *a: None)
+    assert out_full == [{"label": "P1", "path": cached_p1, "yt_offset": 96.5}]
+
+    # Partial cache: P1 has valid metadata, P2 has an MP4 without metadata (must be a miss).
+    cached_p2 = cache_dir / "300_400.mp4"
+    cached_p2.write_bytes(b"0" * 1_000_001)
+
+    class FakeYDL:
+        def __init__(self, opts):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, source, download=False, ie_key=None, process=False):
+            return {"formats": [{"format_id": "232", "url": "https://r1.googlevideo.com/v.m3u8"}]}
+
+    monkeypatch.setitem(sys.modules, "yt_dlp", types.SimpleNamespace(YoutubeDL=FakeYDL))
+    monkeypatch.setattr(pipeline, "parse_m3u8", lambda url: [(10.0, "https://r1.googlevideo.com/seg")])
+    monkeypatch.setattr(pipeline, "_download_segments", lambda segs, s, e, out: 294.25)
+    monkeypatch.setattr(
+        pipeline,
+        "_ffmpeg",
+        lambda cmd: Path(cmd[-1]).write_bytes(b"1" * 1_000_005),
+    )
+
+    req_partial = AnalyzeGameRequest(
+        source="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        periods=[
+            PeriodRange(label="P1", start_sec=100, end_sec=200),
+            PeriodRange(label="P2", start_sec=300, end_sec=400),
+        ],
+        players=_players(),
+    )
+    job2 = tmp_path / "jobs" / "job2"
+    out_partial = pipeline.prepare_period_videos(req_partial, job2, _settings(tmp_path), lambda *a: None)
+    assert out_partial == [
+        {"label": "P1", "path": cached_p1, "yt_offset": 96.5},
+        {"label": "P2", "path": cached_p2, "yt_offset": 294.25},
+    ]
+    assert json.loads((cache_dir / "300_400.json").read_text(encoding="utf-8")) == {"yt_offset": 294.25}
+
