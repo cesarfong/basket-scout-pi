@@ -562,6 +562,89 @@ def _gemini_generate_json(
     return json.loads(cleaned)
 
 
+def _kimi_generate_json(
+    api_key: str,
+    base_url: str,
+    model: str,
+    prompt: str,
+    image_paths: list[Path],
+) -> dict:
+    """Call Kimi (Moonshot AI OpenAI-compatible) chat completions API with base64 images."""
+    _cancel_check.get()()
+    content: list[dict] = [{"type": "text", "text": prompt}]
+    for img_path in image_paths:
+        b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+        content.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:image/jpeg;base64,{b64}"},
+            }
+        )
+
+    url = f"{base_url.rstrip('/')}/chat/completions"
+    payload = {
+        "model": model,
+        "messages": [{"role": "user", "content": content}],
+        "response_format": {"type": "json_object"},
+    }
+    resp: httpx.Response | None = None
+    for attempt in range(3):
+        _cancel_check.get()()
+        retry_after = None
+        try:
+            resp = httpx.post(
+                url,
+                json=payload,
+                headers={"Authorization": f"Bearer {api_key}"},
+                timeout=httpx.Timeout(300.0, connect=30.0),
+            )
+            if resp.status_code not in {429, 500, 502, 503, 504} or attempt == 2:
+                break
+            retry_after = resp.headers.get("Retry-After")
+        except (httpx.ReadTimeout, httpx.ConnectTimeout) as exc:
+            if attempt == 2:
+                raise RuntimeError(
+                    f"Kimi API ({model}) tardó demasiado en responder (timeout tras 3 intentos)."
+                ) from exc
+        deadline = time.monotonic() + _gemini_retry_delay(retry_after, attempt)
+        while (remaining := deadline - time.monotonic()) > 0:
+            _cancel_check.get()()
+            time.sleep(min(remaining, 0.25))
+    assert resp is not None
+    try:
+        resp.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        detail = resp.text[:400]
+        raise RuntimeError(
+            f"Error HTTP {resp.status_code} de Kimi API ({model}): {detail}"
+        ) from exc
+    data = resp.json()
+    text = data["choices"][0]["message"]["content"]
+    cleaned = re.sub(r"^```json\s*|\s*```$", "", text.strip())
+    return json.loads(cleaned)
+
+
+def _vision_generate_json(
+    settings: Settings,
+    stage: str,
+    prompt: str,
+    image_paths: list[Path],
+) -> dict:
+    """Dispatch vision JSON call to Gemini or Kimi according to VISION_PROVIDER."""
+    provider = (settings.vision_provider or "gemini").strip().lower()
+    if provider == "kimi":
+        model = settings.kimi_scan_model if stage == "scan" else settings.kimi_audit_model
+        return _kimi_generate_json(
+            settings.kimi_api_key, settings.kimi_base_url, model, prompt, image_paths
+        )
+    if provider != "gemini":
+        raise RuntimeError(
+            f"VISION_PROVIDER='{settings.vision_provider}' no soportado. Usa 'gemini' o 'kimi'."
+        )
+    model = settings.gemini_scan_model if stage == "scan" else settings.gemini_audit_model
+    return _gemini_generate_json(settings.gemini_api_key, model, prompt, image_paths)
+
+
 SCAN_SHEETS_PER_CALL = 2
 STORYBOARD_TILES_PER_SHEET = 20
 
@@ -610,9 +693,7 @@ def _scan_period_batches(
             '  "scoreboard_increments_yt_sec": [integer YouTube seconds when team score increases],\n'
             '  "notable_hustle_yt_sec": [up to 3 integer YouTube seconds for key rebounds/steals/coachable mistakes].'
         )
-        res = _gemini_generate_json(
-            settings.gemini_api_key, settings.gemini_scan_model, prompt, batch
-        )
+        res = _vision_generate_json(settings, "scan", prompt, batch)
         direction = str(res.get("attack_direction", "RIGHT")).upper()
         if direction not in {"LEFT", "RIGHT"}:
             direction = "RIGHT"
@@ -727,10 +808,21 @@ def _audit_with_gemini(
     job_dir: Path,
     on_progress: ProgressCallback,
 ) -> tuple[list[PlayEvent], list[PlayerSummaryStats], list[str]]:
-    """Run two-stage Gemini Vision audit (storyboards -> 2.5x zoomed rim verification)."""
-    if not settings.gemini_api_key or settings.gemini_api_key == "your_gemini_api_key_here":
+    """Run two-stage Vision audit (storyboards -> 2.5x zoomed rim verification) via Gemini or Kimi."""
+    provider = (settings.vision_provider or "gemini").strip().lower()
+    if provider == "kimi":
+        if not settings.kimi_api_key or settings.kimi_api_key == "your_kimi_api_key_here":
+            raise RuntimeError(
+                "KIMI_API_KEY no está configurada en .env. Agrégala para usar VISION_PROVIDER=kimi."
+            )
+    elif provider == "gemini":
+        if not settings.gemini_api_key or settings.gemini_api_key == "your_gemini_api_key_here":
+            raise RuntimeError(
+                "GEMINI_API_KEY no está configurada en .env. Agrégala para ejecutar el análisis visual."
+            )
+    else:
         raise RuntimeError(
-            "GEMINI_API_KEY no está configurada en .env. Agrégala para ejecutar el análisis visual."
+            f"VISION_PROVIDER='{settings.vision_provider}' no soportado. Usa 'gemini' o 'kimi'."
         )
 
     zoom_dir = job_dir / "scoring_plays"
@@ -790,9 +882,7 @@ def _audit_with_gemini(
                 '  "keyframes": [{"t_sec": 2.0, "player_number": "31", "x_px": 640, "head_y": 280, "feet_y": 420}]\n'
                 '}'
             )
-            res = _gemini_generate_json(
-                settings.gemini_api_key, settings.gemini_audit_model, stage2_prompt, [zoom_path]
-            )
+            res = _vision_generate_json(settings, "audit", stage2_prompt, [zoom_path])
             if not res.get("include_clip", False):
                 continue
 
