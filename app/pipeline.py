@@ -743,6 +743,11 @@ SCAN_SHEETS_PER_CALL = 2
 STORYBOARD_TILES_PER_SHEET = 20
 
 
+def _audit_progress_pct(period_idx: int, n_periods: int, period_fraction: float) -> int:
+    """Split 45–71% across periods, reserving 72% for rendering."""
+    return 45 + int(26 * (period_idx - 1 + period_fraction) / n_periods)
+
+
 def _scan_period_batches(
     settings: Settings,
     request: AnalyzeGameRequest,
@@ -770,7 +775,7 @@ def _scan_period_batches(
     for b_idx, batch in enumerate(batches):
         start = yt_offset + b_idx * SCAN_SHEETS_PER_CALL * sheet_span
         end = start + len(batch) * sheet_span
-        pct = 45 + int(15 * ((period_idx - 1) + b_idx / len(batches)) / n_periods)
+        pct = _audit_progress_pct(period_idx, n_periods, 0.5 * b_idx / len(batches))
         on_progress(
             JobStage.AUDITING,
             pct,
@@ -989,7 +994,7 @@ def _audit_with_gemini(
             for done_count, fut in enumerate(as_completed(fut_map), start=1):
                 yt_sec = fut_map[fut]
                 stage2_results[yt_sec] = fut.result()
-                pct = 58 + int(14 * done_count / total_cands)
+                pct = _audit_progress_pct(idx, len(period_videos), 0.5 + 0.5 * done_count / total_cands)
                 on_progress(
                     JobStage.AUDITING,
                     pct,

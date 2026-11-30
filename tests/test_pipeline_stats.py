@@ -213,6 +213,27 @@ def test_scan_covers_every_storyboard_sheet_and_keeps_direction_per_batch(
     assert plays == [] and len(stats) == 2
 
 
+def test_scan_and_audit_progress_stays_monotonic_across_periods(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    periods = [{"label": p, "path": tmp_path / f"{p}.mp4", "yt_offset": 0} for p in ("P1", "P2")]
+    sheets = {p["label"]: [tmp_path / f"sheet_{i}.jpg" for i in range(3)] for p in periods}
+    monkeypatch.setattr(pipeline, "build_zoom_grid", lambda *args: None)
+    monkeypatch.setattr(
+        pipeline, "_vision_generate_json",
+        lambda settings, stage, prompt, images: {"scoreboard_increments_yt_sec": [5, 15]}
+        if stage == "scan" else {},
+    )
+    progress = []
+    pipeline._audit_with_gemini(
+        _settings(tmp_path), AnalyzeGameRequest(source="game.mp4", players=_players()),
+        periods, sheets, tmp_path, lambda stage, pct, msg: progress.append(pct),
+    )
+    assert len(progress) == 8  # two scans and two audits per period
+    assert progress == sorted(progress)
+    assert (progress[0], progress[-1]) == (45, 71)
+
+
 def test_youtube_cache_persists_and_restores_actual_offset(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
