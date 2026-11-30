@@ -475,7 +475,7 @@ def build_storyboards(
 
     sb_root = job_dir / "storyboards"
     sb_root.mkdir(parents=True, exist_ok=True)
-    font = load_cross_platform_font(20, bold=True)
+    font = load_cross_platform_font(14, bold=True)
     result: dict[str, list[Path]] = {}
 
     for p_idx, pinfo in enumerate(period_videos, start=1):
@@ -495,11 +495,11 @@ def build_storyboards(
             if not ok:
                 break
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            thumb = Image.fromarray(rgb).resize((480, 270), Image.Resampling.BILINEAR)
+            thumb = Image.fromarray(rgb).resize((320, 180), Image.Resampling.BILINEAR)
             draw = ImageDraw.Draw(thumb)
             badge = f"YT {format_mmss(yt_offset + t)} | +{format_mmss(t)}"
-            draw.rectangle([6, 6, 250, 34], fill=(15, 23, 42))
-            draw.text((12, 9), badge, fill=(255, 210, 60), font=font)
+            draw.rectangle([4, 4, 175, 24], fill=(15, 23, 42))
+            draw.text((8, 6), badge, fill=(255, 210, 60), font=font)
             tiles.append(thumb)
             t += interval_sec
         cap.release()
@@ -507,12 +507,12 @@ def build_storyboards(
         sheets: list[Path] = []
         for s_idx in range(0, len(tiles), 20):
             batch = tiles[s_idx : s_idx + 20]
-            sheet = Image.new("RGB", (1920, 1350), (10, 15, 28))
+            sheet = Image.new("RGB", (1280, 900), (10, 15, 28))
             for idx, tile in enumerate(batch):
                 r, c = divmod(idx, 4)
-                sheet.paste(tile, (c * 480, r * 270))
+                sheet.paste(tile, (c * 320, r * 180))
             out_path = sb_root / f"{label}_sheet_{s_idx // 20 + 1:02d}.jpg"
-            sheet.save(out_path, quality=85)
+            sheet.save(out_path, quality=80)
             sheets.append(out_path)
         result[label] = sheets
         pct = 28 + int(14 * p_idx / len(period_videos))
@@ -536,7 +536,7 @@ def build_zoom_grid(
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 1280
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 720
-    font = load_cross_platform_font(22, bold=True)
+    font = load_cross_platform_font(16, bold=True)
 
     rel_end = max(1.0, yt_sec - yt_offset)
     rel_start = max(0.0, rel_end - 8.0)
@@ -544,7 +544,7 @@ def build_zoom_grid(
     x0 = 0 if attack_direction.upper() == "LEFT" else max(0, width - crop_w)
     x1 = x0 + crop_w
 
-    sheet = Image.new("RGB", (1920, 1080), (10, 15, 28))
+    sheet = Image.new("RGB", (1278, 720), (10, 15, 28))
     for i in range(9):
         _cancel_check.get()()
         t = rel_start + i * (8.0 / 8.0)
@@ -554,14 +554,14 @@ def build_zoom_grid(
             continue
         cropped = frame[0:height, x0:x1]
         rgb = cv2.cvtColor(cropped, cv2.COLOR_BGR2RGB)
-        tile = Image.fromarray(rgb).resize((640, 360), Image.Resampling.BICUBIC)
+        tile = Image.fromarray(rgb).resize((426, 240), Image.Resampling.BICUBIC)
         draw = ImageDraw.Draw(tile)
-        draw.rectangle([8, 8, 220, 38], fill=(15, 23, 42))
-        draw.text((14, 11), f"YT {format_mmss(yt_offset + t)}", fill=(56, 189, 248), font=font)
+        draw.rectangle([6, 6, 155, 28], fill=(15, 23, 42))
+        draw.text((10, 8), f"YT {format_mmss(yt_offset + t)}", fill=(56, 189, 248), font=font)
         r, c = divmod(i, 3)
-        sheet.paste(tile, (c * 640, r * 360))
+        sheet.paste(tile, (c * 426, r * 240))
     cap.release()
-    sheet.save(out_path, quality=88)
+    sheet.save(out_path, quality=82)
     return out_path
 
 
@@ -780,8 +780,8 @@ def _scan_period_batches(
             "Each tile is labeled with its YouTube timestamp (YT MM:SS).\n"
             "Return JSON with keys:\n"
             '  "attack_direction": "LEFT" or "RIGHT" (which rim the team attacks),\n'
-            '  "scoreboard_increments_yt_sec": [integer YouTube seconds when team score increases],\n'
-            '  "notable_hustle_yt_sec": [up to 3 integer YouTube seconds for key rebounds/steals/coachable mistakes].'
+            '  "scoreboard_increments_yt_sec": [integer YouTube seconds ONLY when this team\'s own score increases],\n'
+            '  "notable_hustle_yt_sec": [at most 1 integer YouTube second if there is a major steal/rebound/error, else []].'
         )
         res = _vision_generate_json(settings, "scan", prompt, batch)
         direction = str(res.get("attack_direction", "RIGHT")).upper()
