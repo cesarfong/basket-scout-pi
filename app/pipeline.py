@@ -12,9 +12,9 @@ import stat
 import subprocess
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path, PureWindowsPath
@@ -293,6 +293,9 @@ def _download_segments(
     return first_offset
 
 
+_AUDIO_POLICY = "original-first-234"
+
+
 def _read_cached_offset(mp4_path: Path) -> float | None:
     if not mp4_path.is_file() or mp4_path.stat().st_size <= 1_000_000:
         return None
@@ -301,7 +304,7 @@ def _read_cached_offset(mp4_path: Path) -> float | None:
         data = json.loads(meta_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if not isinstance(data, dict):
+    if not isinstance(data, dict) or data.get("audio_policy") != _AUDIO_POLICY:
         return None
     offset = data.get("yt_offset")
     if isinstance(offset, bool) or not isinstance(offset, (int, float)):
@@ -320,11 +323,32 @@ def _write_cached_offset(mp4_path: Path, offset: float) -> None:
         delete=False,
     ) as tmp:
         pending_meta = Path(tmp.name)
-        json.dump({"yt_offset": offset}, tmp)
+        json.dump({"yt_offset": offset, "audio_policy": _AUDIO_POLICY}, tmp)
     try:
         pending_meta.replace(meta_path)
     finally:
         pending_meta.unlink(missing_ok=True)
+
+
+def _pick_original_hls_audio(formats: list[dict]) -> dict | None:
+    """Select the original-language HLS audio stream (avoiding YouTube auto-dubbed tracks)."""
+    hls_audio = [
+        f
+        for f in formats
+        if f.get("url") and str(f.get("format_id", "")).startswith(("234", "233"))
+    ]
+    if not hls_audio:
+        return None
+    hls_audio.sort(key=lambda f: not str(f["format_id"]).startswith("234"))
+    for f in hls_audio:
+        note = str(f.get("format_note", "")).lower()
+        if "original" in note and "dubbed" not in note:
+            return f
+    for f in hls_audio:
+        note = str(f.get("format_note", "")).lower()
+        if "dubbed" not in note:
+            return f
+    return hls_audio[0]
 
 
 def prepare_period_videos(
@@ -394,9 +418,7 @@ def prepare_period_videos(
 
     formats = info.get("formats", [])
     v_fmt = next((f for f in formats if f.get("format_id") == "232"), None)
-    a_fmt = next((f for f in formats if f.get("format_id") == "234-1"), None) or next(
-        (f for f in formats if str(f.get("format_id", "")).startswith("234")), None
-    )
+    a_fmt = _pick_original_hls_audio(formats)
 
     if not v_fmt:
         raise RuntimeError("No se encontró el stream HLS 720p (format 232) para este video.")
@@ -457,7 +479,7 @@ def build_storyboards(
 
     sb_root = job_dir / "storyboards"
     sb_root.mkdir(parents=True, exist_ok=True)
-    font = load_cross_platform_font(20, bold=True)
+    font = load_cross_platform_font(14, bold=True)
     result: dict[str, list[Path]] = {}
 
     for p_idx, pinfo in enumerate(period_videos, start=1):
@@ -477,11 +499,11 @@ def build_storyboards(
             if not ok:
                 break
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            thumb = Image.fromarray(rgb).resize((480, 270), Image.Resampling.BILINEAR)
+            thumb = Image.fromarray(rgb).resize((320, 180), Image.Resampling.BILINEAR)
             draw = ImageDraw.Draw(thumb)
             badge = f"YT {format_mmss(yt_offset + t)} | +{format_mmss(t)}"
-            draw.rectangle([6, 6, 250, 34], fill=(15, 23, 42))
-            draw.text((12, 9), badge, fill=(255, 210, 60), font=font)
+            draw.rectangle([4, 4, 175, 24], fill=(15, 23, 42))
+            draw.text((8, 6), badge, fill=(255, 210, 60), font=font)
             tiles.append(thumb)
             t += interval_sec
         cap.release()
@@ -489,12 +511,12 @@ def build_storyboards(
         sheets: list[Path] = []
         for s_idx in range(0, len(tiles), 20):
             batch = tiles[s_idx : s_idx + 20]
-            sheet = Image.new("RGB", (1920, 1350), (10, 15, 28))
+            sheet = Image.new("RGB", (1280, 900), (10, 15, 28))
             for idx, tile in enumerate(batch):
                 r, c = divmod(idx, 4)
-                sheet.paste(tile, (c * 480, r * 270))
+                sheet.paste(tile, (c * 320, r * 180))
             out_path = sb_root / f"{label}_sheet_{s_idx // 20 + 1:02d}.jpg"
-            sheet.save(out_path, quality=85)
+            sheet.save(out_path, quality=80)
             sheets.append(out_path)
         result[label] = sheets
         pct = 28 + int(14 * p_idx / len(period_videos))
@@ -518,7 +540,7 @@ def build_zoom_grid(
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 1280
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 720
-    font = load_cross_platform_font(22, bold=True)
+    font = load_cross_platform_font(16, bold=True)
 
     rel_end = max(1.0, yt_sec - yt_offset)
     rel_start = max(0.0, rel_end - 8.0)
@@ -526,7 +548,7 @@ def build_zoom_grid(
     x0 = 0 if attack_direction.upper() == "LEFT" else max(0, width - crop_w)
     x1 = x0 + crop_w
 
-    sheet = Image.new("RGB", (1920, 1080), (10, 15, 28))
+    sheet = Image.new("RGB", (1278, 720), (10, 15, 28))
     for i in range(9):
         _cancel_check.get()()
         t = rel_start + i * (8.0 / 8.0)
@@ -536,14 +558,14 @@ def build_zoom_grid(
             continue
         cropped = frame[0:height, x0:x1]
         rgb = cv2.cvtColor(cropped, cv2.COLOR_BGR2RGB)
-        tile = Image.fromarray(rgb).resize((640, 360), Image.Resampling.BICUBIC)
+        tile = Image.fromarray(rgb).resize((426, 240), Image.Resampling.BICUBIC)
         draw = ImageDraw.Draw(tile)
-        draw.rectangle([8, 8, 220, 38], fill=(15, 23, 42))
-        draw.text((14, 11), f"YT {format_mmss(yt_offset + t)}", fill=(56, 189, 248), font=font)
+        draw.rectangle([6, 6, 155, 28], fill=(15, 23, 42))
+        draw.text((10, 8), f"YT {format_mmss(yt_offset + t)}", fill=(56, 189, 248), font=font)
         r, c = divmod(i, 3)
-        sheet.paste(tile, (c * 640, r * 360))
+        sheet.paste(tile, (c * 426, r * 240))
     cap.release()
-    sheet.save(out_path, quality=88)
+    sheet.save(out_path, quality=82)
     return out_path
 
 
@@ -721,6 +743,11 @@ SCAN_SHEETS_PER_CALL = 2
 STORYBOARD_TILES_PER_SHEET = 20
 
 
+def _audit_progress_pct(period_idx: int, n_periods: int, period_fraction: float) -> int:
+    """Split 45–71% across periods, reserving 72% for rendering."""
+    return 45 + int(26 * (period_idx - 1 + period_fraction) / n_periods)
+
+
 def _scan_period_batches(
     settings: Settings,
     request: AnalyzeGameRequest,
@@ -748,7 +775,7 @@ def _scan_period_batches(
     for b_idx, batch in enumerate(batches):
         start = yt_offset + b_idx * SCAN_SHEETS_PER_CALL * sheet_span
         end = start + len(batch) * sheet_span
-        pct = 45 + int(15 * ((period_idx - 1) + b_idx / len(batches)) / n_periods)
+        pct = _audit_progress_pct(period_idx, n_periods, 0.5 * b_idx / len(batches))
         on_progress(
             JobStage.AUDITING,
             pct,
@@ -762,8 +789,8 @@ def _scan_period_batches(
             "Each tile is labeled with its YouTube timestamp (YT MM:SS).\n"
             "Return JSON with keys:\n"
             '  "attack_direction": "LEFT" or "RIGHT" (which rim the team attacks),\n'
-            '  "scoreboard_increments_yt_sec": [integer YouTube seconds when team score increases],\n'
-            '  "notable_hustle_yt_sec": [up to 3 integer YouTube seconds for key rebounds/steals/coachable mistakes].'
+            '  "scoreboard_increments_yt_sec": [integer YouTube seconds ONLY when this team\'s own score increases],\n'
+            '  "notable_hustle_yt_sec": [at most 1 integer YouTube second if there is a major steal/rebound/error, else []].'
         )
         res = _vision_generate_json(settings, "scan", prompt, batch)
         direction = str(res.get("attack_direction", "RIGHT")).upper()
@@ -926,12 +953,14 @@ def _audit_with_gemini(
         )
         audit_notes.extend(scan_notes)
         candidate_secs = sorted(direction_by_sec)
+        total_cands = len(candidate_secs)
+        if not total_cands:
+            continue
 
-        for c_idx, yt_sec in enumerate(candidate_secs, start=1):
+        def _audit_one(yt_sec: int) -> dict:
             direction = direction_by_sec[yt_sec]
             zoom_path = zoom_dir / f"{label}_{yt_sec}.jpg"
             build_zoom_grid(pinfo["path"], pinfo["yt_offset"], yt_sec, direction, zoom_path)
-
             stage2_prompt = (
                 "You are an expert youth basketball video scout. Inspect this 3x3 2.5x-zoomed sequence "
                 f"from period {label} around YT {format_mmss(yt_sec)} (attacking {direction}).\n"
@@ -954,7 +983,28 @@ def _audit_with_gemini(
                 '  "keyframes": [{"t_sec": 2.0, "player_number": "31", "x_px": 640, "head_y": 280, "feet_y": 420}]\n'
                 '}'
             )
-            res = _vision_generate_json(settings, "audit", stage2_prompt, [zoom_path])
+            return _vision_generate_json(settings, "audit", stage2_prompt, [zoom_path])
+
+        stage2_results: dict[int, dict] = {}
+        pool = ThreadPoolExecutor(max_workers=min(3, total_cands))
+        try:
+            fut_map = {
+                pool.submit(copy_context().run, _audit_one, sec): sec for sec in candidate_secs
+            }
+            for done_count, fut in enumerate(as_completed(fut_map), start=1):
+                yt_sec = fut_map[fut]
+                stage2_results[yt_sec] = fut.result()
+                pct = _audit_progress_pct(idx, len(period_videos), 0.5 + 0.5 * done_count / total_cands)
+                on_progress(
+                    JobStage.AUDITING,
+                    pct,
+                    f"Auditando jugada {done_count}/{total_cands} en {label} (YT {format_mmss(yt_sec)})...",
+                )
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
+
+        for c_idx, yt_sec in enumerate(candidate_secs, start=1):
+            res = stage2_results[yt_sec]
             if not res.get("include_clip", False):
                 continue
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from threading import Event
 
 import httpx
 import pytest
@@ -207,9 +208,30 @@ def test_scan_covers_every_storyboard_sheet_and_keeps_direction_per_batch(
 
     assert [len(c) for c in scan_calls] == [2, 2, 1]
     assert [p for c in scan_calls for p in c] == sheets
-    assert audited == [(300, "RIGHT"), (600, "RIGHT"), (900, "LEFT")]
+    assert sorted(audited) == [(300, "RIGHT"), (600, "RIGHT"), (900, "LEFT")]
     assert len(notes) == 3 and notes[-1].endswith("aro LEFT")
     assert plays == [] and len(stats) == 2
+
+
+def test_scan_and_audit_progress_stays_monotonic_across_periods(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    periods = [{"label": p, "path": tmp_path / f"{p}.mp4", "yt_offset": 0} for p in ("P1", "P2")]
+    sheets = {p["label"]: [tmp_path / f"sheet_{i}.jpg" for i in range(3)] for p in periods}
+    monkeypatch.setattr(pipeline, "build_zoom_grid", lambda *args: None)
+    monkeypatch.setattr(
+        pipeline, "_vision_generate_json",
+        lambda settings, stage, prompt, images: {"scoreboard_increments_yt_sec": [5, 15]}
+        if stage == "scan" else {},
+    )
+    progress = []
+    pipeline._audit_with_gemini(
+        _settings(tmp_path), AnalyzeGameRequest(source="game.mp4", players=_players()),
+        periods, sheets, tmp_path, lambda stage, pct, msg: progress.append(pct),
+    )
+    assert len(progress) == 8  # two scans and two audits per period
+    assert progress == sorted(progress)
+    assert (progress[0], progress[-1]) == (45, 71)
 
 
 def test_youtube_cache_persists_and_restores_actual_offset(
@@ -224,7 +246,7 @@ def test_youtube_cache_persists_and_restores_actual_offset(
     cache_dir.mkdir(parents=True)
     cached_p1 = cache_dir / "100_200.mp4"
     cached_p1.write_bytes(b"0" * 1_000_001)
-    (cache_dir / "100_200.json").write_text(json.dumps({"yt_offset": 96.5}), encoding="utf-8")
+    pipeline._write_cached_offset(cached_p1, 96.5)
 
     # Full-cache hit should restore persisted offset without invoking yt_dlp.
     req_full = AnalyzeGameRequest(
@@ -236,9 +258,10 @@ def test_youtube_cache_persists_and_restores_actual_offset(
     out_full = pipeline.prepare_period_videos(req_full, job1, _settings(tmp_path), lambda *a: None)
     assert out_full == [{"label": "P1", "path": cached_p1, "yt_offset": 96.5}]
 
-    # Partial cache: P1 has valid metadata, P2 has an MP4 without metadata (must be a miss).
+    # Partial cache: P2's offset-only metadata predates original-language selection.
     cached_p2 = cache_dir / "300_400.mp4"
     cached_p2.write_bytes(b"0" * 1_000_001)
+    cached_p2.with_suffix(".json").write_text(json.dumps({"yt_offset": 300}), encoding="utf-8")
 
     class FakeYDL:
         def __init__(self, opts):
@@ -276,5 +299,98 @@ def test_youtube_cache_persists_and_restores_actual_offset(
         {"label": "P1", "path": cached_p1, "yt_offset": 96.5},
         {"label": "P2", "path": cached_p2, "yt_offset": 294.25},
     ]
-    assert json.loads((cache_dir / "300_400.json").read_text(encoding="utf-8")) == {"yt_offset": 294.25}
+    assert pipeline._read_cached_offset(cached_p2) == 294.25
 
+
+
+def test_close_candidates_are_audited_while_later_grids_are_prepared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_reported = Event()
+
+    def fake_zoom(video, offset, sec, direction, path):
+        if sec != 100:
+            assert first_reported.wait(5)
+
+    def fake_vision(settings, stage, prompt, images):
+        if stage == "scan":
+            return {"scoreboard_increments_yt_sec": [112, 100], "notable_hustle_yt_sec": [106]}
+        return {"include_clip": True}
+
+    def progress(stage, pct, message):
+        if message.startswith("Auditando jugada 1/3"):
+            first_reported.set()
+
+    monkeypatch.setattr(pipeline, "_vision_generate_json", fake_vision)
+    monkeypatch.setattr(pipeline, "build_zoom_grid", fake_zoom)
+    plays, _, _ = pipeline._audit_with_gemini(
+        _settings(tmp_path), AnalyzeGameRequest(source="game.mp4", players=_players()),
+        [{"label": "P1", "path": tmp_path / "game.mp4", "yt_offset": 0}],
+        {"P1": [tmp_path / "sheet.jpg"]}, tmp_path, progress,
+    )
+    assert [play.yt_sec for play in plays] == [100, 106, 112]
+
+
+@pytest.mark.parametrize("failure", ["worker", "progress"])
+def test_audit_failure_cancels_waiting_candidates(
+    failure: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cancelled = Event()
+    started = []
+
+    class ObservedPool(pipeline.ThreadPoolExecutor):
+        def submit(self, *args, **kwargs):
+            future = super().submit(*args, **kwargs)
+            future.add_done_callback(lambda f: cancelled.set() if f.cancelled() else None)
+            return future
+
+    def fake_zoom(video, offset, sec, direction, path):
+        started.append(sec)
+        if sec:
+            assert cancelled.wait(5)
+        elif failure == "worker":
+            raise RuntimeError("worker")
+
+    def progress(stage, pct, message):
+        if message.startswith("Auditando") and failure == "progress":
+            raise RuntimeError("progress")
+
+    monkeypatch.setattr(pipeline, "ThreadPoolExecutor", ObservedPool)
+    monkeypatch.setattr(pipeline, "build_zoom_grid", fake_zoom)
+    monkeypatch.setattr(
+        pipeline, "_vision_generate_json",
+        lambda settings, stage, prompt, images: {"scoreboard_increments_yt_sec": list(range(10))}
+        if stage == "scan" else {},
+    )
+    with pytest.raises(RuntimeError, match=failure):
+        pipeline._audit_with_gemini(
+            _settings(tmp_path), AnalyzeGameRequest(source="game.mp4", players=_players()),
+            [{"label": "P1", "path": tmp_path / "game.mp4", "yt_offset": 0}],
+            {"P1": [tmp_path / "sheet.jpg"]}, tmp_path, progress,
+        )
+    assert cancelled.is_set()
+    assert len(started) < 10
+
+
+def test_pick_original_hls_audio_avoids_dubbed_track() -> None:
+    formats = [
+        {"format_id": "234-1", "format_note": "English (auto-dubbed)", "url": "https://example.com/en.m3u8"},
+        {"format_id": "234-0", "format_note": "Spanish (original)", "url": "https://example.com/es.m3u8"},
+    ]
+    picked = pipeline._pick_original_hls_audio(formats)
+    assert picked is not None
+    assert picked["format_id"] == "234-0"
+
+
+@pytest.mark.parametrize("note", ["Spanish (original)", "", "English (auto-dubbed)"])
+def test_audio_prefers_234_within_tier(note: str) -> None:
+    formats = [{"format_id": fid, "format_note": note, "url": "audio"} for fid in ("233", "234")]
+    assert pipeline._pick_original_hls_audio(formats) is formats[1]
+
+
+def test_audio_prefers_original_233_over_unlabelled_234() -> None:
+    formats = [
+        {"format_id": "234", "url": "audio"},
+        {"format_id": "233", "format_note": "Spanish (original)", "url": "audio"},
+    ]
+    assert pipeline._pick_original_hls_audio(formats) is formats[1]
