@@ -809,24 +809,6 @@ def _scan_period_batches(
     return direction_by_sec, notes
 
 
-def _dedupe_candidate_secs(direction_by_sec: dict[int, str], min_gap_sec: int = 10) -> list[int]:
-    """Collapse nearby candidate timestamps (< min_gap_sec apart) into one play.
-
-    Adjacent storyboard tiles often report the same basket 3-6 seconds apart; keeping the
-    later timestamp ensures the 8-second pre-score zoom window still captures the full play.
-    """
-    ordered = sorted(direction_by_sec)
-    if not ordered:
-        return []
-    merged: list[int] = [ordered[0]]
-    for sec in ordered[1:]:
-        if sec - merged[-1] < min_gap_sec:
-            merged[-1] = sec
-        else:
-            merged.append(sec)
-    return merged
-
-
 def _norm_jersey(value: object) -> str | None:
     if value is None:
         return None
@@ -965,10 +947,12 @@ def _audit_with_gemini(
             on_progress,
         )
         audit_notes.extend(scan_notes)
-        candidate_secs = _dedupe_candidate_secs(direction_by_sec)
+        candidate_secs = sorted(direction_by_sec)
         total_cands = len(candidate_secs)
-        audit_items: list[tuple[int, int, str, Path]] = []
-        for c_idx, yt_sec in enumerate(candidate_secs, start=1):
+        if not total_cands:
+            continue
+
+        def _audit_one(yt_sec: int) -> dict:
             direction = direction_by_sec[yt_sec]
             zoom_path = zoom_dir / f"{label}_{yt_sec}.jpg"
             build_zoom_grid(pinfo["path"], pinfo["yt_offset"], yt_sec, direction, zoom_path)
@@ -994,32 +978,28 @@ def _audit_with_gemini(
                 '  "keyframes": [{"t_sec": 2.0, "player_number": "31", "x_px": 640, "head_y": 280, "feet_y": 420}]\n'
                 '}'
             )
-            audit_items.append((c_idx, yt_sec, stage2_prompt, zoom_path))
+            return _vision_generate_json(settings, "audit", stage2_prompt, [zoom_path])
 
         stage2_results: dict[int, dict] = {}
-        if audit_items:
-            def _audit_one(prompt: str, path: Path) -> dict:
-                return _vision_generate_json(settings, "audit", prompt, [path])
+        pool = ThreadPoolExecutor(max_workers=min(3, total_cands))
+        try:
+            fut_map = {
+                pool.submit(copy_context().run, _audit_one, sec): sec for sec in candidate_secs
+            }
+            for done_count, fut in enumerate(as_completed(fut_map), start=1):
+                yt_sec = fut_map[fut]
+                stage2_results[yt_sec] = fut.result()
+                pct = 58 + int(14 * done_count / total_cands)
+                on_progress(
+                    JobStage.AUDITING,
+                    pct,
+                    f"Auditando jugada {done_count}/{total_cands} en {label} (YT {format_mmss(yt_sec)})...",
+                )
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
 
-            with ThreadPoolExecutor(max_workers=min(3, len(audit_items))) as pool:
-                fut_map = {
-                    pool.submit(copy_context().run, _audit_one, prompt, z_path): (c_idx, yt_sec)
-                    for c_idx, yt_sec, prompt, z_path in audit_items
-                }
-                done_count = 0
-                for fut in as_completed(fut_map):
-                    c_idx, yt_sec = fut_map[fut]
-                    stage2_results[c_idx] = fut.result()
-                    done_count += 1
-                    pct = 58 + int(14 * done_count / total_cands)
-                    on_progress(
-                        JobStage.AUDITING,
-                        pct,
-                        f"Auditando jugada {done_count}/{total_cands} en {label} (YT {format_mmss(yt_sec)})...",
-                    )
-
-        for c_idx, yt_sec, _prompt, _z_path in audit_items:
-            res = stage2_results[c_idx]
+        for c_idx, yt_sec in enumerate(candidate_secs, start=1):
+            res = stage2_results[yt_sec]
             if not res.get("include_clip", False):
                 continue
 
