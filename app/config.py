@@ -57,6 +57,11 @@ class Settings:
     credentials_file: Path = PROJECT_ROOT / "data" / "credentials.sqlite3"
     web_base_url: str = ""
     local_media_dir: Path | None = None
+    vision_provider: str = "gemini"
+    kimi_api_key: str = ""
+    kimi_base_url: str = "https://api.moonshot.ai/v1"
+    kimi_scan_model: str = "kimi-k2.5"
+    kimi_audit_model: str = "kimi-k2.5"
 
     @classmethod
     def from_env(cls, env_path: Path | None = None) -> "Settings":
@@ -91,4 +96,12 @@ class Settings:
             local_media_dir=Path(media).expanduser().resolve() if (media := os.getenv("LOCAL_MEDIA_DIR", "").strip()) else None,
             data_dir=data_dir,
             ffmpeg_bin=resolve_ffmpeg_bin(),
+            vision_provider=(os.getenv("VISION_PROVIDER", "gemini").strip().lower() or "gemini"),
+            kimi_api_key=os.getenv("KIMI_API_KEY", "").strip(),
+            kimi_base_url=_base_url(
+                os.getenv("KIMI_BASE_URL", "https://api.moonshot.ai/v1").strip()
+                or "https://api.moonshot.ai/v1"
+            ),
+            kimi_scan_model=(os.getenv("KIMI_SCAN_MODEL", "kimi-k2.5").strip() or "kimi-k2.5"),
+            kimi_audit_model=(os.getenv("KIMI_AUDIT_MODEL", "kimi-k2.5").strip() or "kimi-k2.5"),
         )
