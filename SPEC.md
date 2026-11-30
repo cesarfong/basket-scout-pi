@@ -36,10 +36,10 @@ Cuando se sube un período completo (10–15 min) a un LLM web convencional, ocu
 
 ### Fase 2 — Descarga Paralela HLS (Sin Throttling)
 - YouTube limita descargas progresivas/DASH (`format 136`/`137`) tras ~20 MB.
-- El pipeline usa `yt-dlp` para obtener el manifiesto HLS MPEG-TS (`format 232` 720p + `format 234-1` audio), descarga los segmentos `.ts` en paralelo con `ThreadPoolExecutor(max_workers=24)` y remuxea con `ffmpeg -c copy` manteniendo el offset exacto de YouTube (`yt_offset`).
+- El pipeline prioriza video HLS de YouTube a 1080p y usa 720p si no hay 1080p. Selecciona el audio original por separado, descarga los segmentos en paralelo y remuxea con `ffmpeg -c copy` manteniendo el offset exacto de YouTube (`yt_offset`). Los períodos guardados con la política antigua de 720p se descargan de nuevo una vez.
 
 ### Fase 3 — Storyboards de 3 Segundos (`GEMINI_SCAN_MODEL`)
-- `OpenCV` extrae 1 frame cada `3.0 s` y arma hojas `4x5` (`1920x1350`) rotuladas con doble marca de tiempo: `YT MM:SS | +MM:SS`.
+- `OpenCV` extrae 1 frame cada `3.0 s`. Se guarda una hoja `4x5` a la vez: 20 miniaturas de `480x270` por hoja de `1920x1350`, rotuladas con `YT MM:SS | +MM:SS`.
 - `GEMINI_SCAN_MODEL` devuelve JSON estricto con:
   - `attack_direction`: `"LEFT"` o `"RIGHT"` por período.
   - `scoreboard_increments_yt_sec`: segundos exactos donde sube el marcador del club.
@@ -52,7 +52,7 @@ Cuando se sube un período completo (10–15 min) a un LLM web convencional, ocu
   - `player_numbers` involucrados, `is_direct_points`, `is_assist`, `title`, `coach_tip` y `keyframes` (`t_sec`, `player_number`, `x_px`, `head_y`, `feet_y`).
 
 ### Fase 5 — Corte, Anotación Visual y Master MP4
-- `FFmpeg` corta cada jugada (12 s por defecto).
+- `FFmpeg` corta cada jugada (12 s por defecto). Para YouTube se conserva la fuente de mayor calidad para el análisis y se dibujan las anotaciones en la salida de 720p.
 - `OpenCV + Pillow` dibuja por frame:
   - Banner superior estilo TV sin solapamientos (badge de categoría, título, tip `Entrenador:`, período y `YT MM:SS`).
   - Flecha pulsante con dorsal (`#XX`) y elipse en el piso interpolada linealmente entre keyframes para cada jugador presente en la jugada.

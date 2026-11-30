@@ -33,6 +33,8 @@ Sustituye el host por el de tu Funnel. El prefijo `/basket-scout` forma parte de
 
 ## 2. Instalación y ejecución
 
+Para analizar YouTube, Basket Scout prefiere video HLS de **1080p** y usa **720p** si no hay una pista de 1080p. El progreso de descarga indica la resolución elegida; también queda en el campo `height` del JSON junto al MP4 en `DATA_DIR/cache/youtube/`. Al reanalizar por primera vez tras esta actualización, se reemplaza la caché antigua de ese período sin tener que borrarla. El escaneo usa miniaturas de 480×270 cada tres segundos; el resumen anotado de YouTube sigue en 720p.
+
 ### En Windows (PowerShell)
 ```powershell
 python -m venv .venv

@@ -294,6 +294,7 @@ def _download_segments(
 
 
 _AUDIO_POLICY = "original-first-234"
+_VIDEO_POLICY = "prefer-hls-1080p"
 
 
 def _read_cached_offset(mp4_path: Path) -> float | None:
@@ -304,7 +305,8 @@ def _read_cached_offset(mp4_path: Path) -> float | None:
         data = json.loads(meta_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if not isinstance(data, dict) or data.get("audio_policy") != _AUDIO_POLICY:
+    if (not isinstance(data, dict) or data.get("audio_policy") != _AUDIO_POLICY
+            or data.get("video_policy") != _VIDEO_POLICY):
         return None
     offset = data.get("yt_offset")
     if isinstance(offset, bool) or not isinstance(offset, (int, float)):
@@ -313,7 +315,7 @@ def _read_cached_offset(mp4_path: Path) -> float | None:
     return offset_f if math.isfinite(offset_f) and offset_f >= 0 else None
 
 
-def _write_cached_offset(mp4_path: Path, offset: float) -> None:
+def _write_cached_offset(mp4_path: Path, offset: float, height: int) -> None:
     meta_path = mp4_path.with_suffix(".json")
     with tempfile.NamedTemporaryFile(
         mode="w",
@@ -323,11 +325,21 @@ def _write_cached_offset(mp4_path: Path, offset: float) -> None:
         delete=False,
     ) as tmp:
         pending_meta = Path(tmp.name)
-        json.dump({"yt_offset": offset, "audio_policy": _AUDIO_POLICY}, tmp)
+        json.dump({"yt_offset": offset, "audio_policy": _AUDIO_POLICY,
+                   "video_policy": _VIDEO_POLICY, "height": height}, tmp)
     try:
         pending_meta.replace(meta_path)
     finally:
         pending_meta.unlink(missing_ok=True)
+
+
+def _pick_hls_video(formats: list[dict]) -> dict:
+    for height in (1080, 720):
+        for fmt in formats:
+            if (fmt.get("height") == height and fmt.get("protocol") in {"m3u8", "m3u8_native"}
+                    and fmt.get("url") and not fmt.get("has_drm") and fmt.get("vcodec") != "none"):
+                return fmt
+    raise RuntimeError("No se encontró un stream de video HLS de YouTube en 1080p ni en 720p.")
 
 
 def _pick_original_hls_audio(formats: list[dict]) -> dict | None:
@@ -409,7 +421,7 @@ def prepare_period_videos(
         on_progress(JobStage.DOWNLOADING, 25, "Video reutilizado desde caché local (sin re-descarga).")
         return cached_outputs
 
-    on_progress(JobStage.DOWNLOADING, 8, "Obteniendo manifiesto HLS 720p de YouTube...")
+    on_progress(JobStage.DOWNLOADING, 8, "Buscando video HLS de YouTube en 1080p o 720p...")
     import yt_dlp
 
     ydl_opts = {"quiet": True, "no_warnings": True, "noplaylist": True, "socket_timeout": 30}
@@ -417,11 +429,8 @@ def prepare_period_videos(
         info = ydl.extract_info(source, download=False, ie_key="Youtube", process=False)
 
     formats = info.get("formats", [])
-    v_fmt = next((f for f in formats if f.get("format_id") == "232"), None)
+    v_fmt = _pick_hls_video(formats)
     a_fmt = _pick_original_hls_audio(formats)
-
-    if not v_fmt:
-        raise RuntimeError("No se encontró el stream HLS 720p (format 232) para este video.")
 
     v_segs = parse_m3u8(v_fmt["url"])
     a_segs = parse_m3u8(a_fmt["url"]) if a_fmt else None
@@ -442,7 +451,7 @@ def prepare_period_videos(
         on_progress(
             JobStage.DOWNLOADING,
             10 + int(15 * (idx - 1) / len(periods)),
-            f"Descargando {p.label} ({format_mmss(p.start_sec)} - {format_mmss(p.end_sec)})...",
+            f"Descargando {p.label} en {v_fmt['height']}p ({format_mmss(p.start_sec)} - {format_mmss(p.end_sec)})...",
         )
         v_ts = dl_dir / f"{p.label}_v.ts"
         a_ts = dl_dir / f"{p.label}_a.ts"
@@ -459,7 +468,7 @@ def prepare_period_videos(
             pending_mp4.replace(cached_mp4)
         finally:
             pending_mp4.unlink(missing_ok=True)
-        _write_cached_offset(cached_mp4, offset)
+        _write_cached_offset(cached_mp4, offset, v_fmt["height"])
         v_ts.unlink(missing_ok=True)
         a_ts.unlink(missing_ok=True)
         outputs.append({"label": p.label, "path": cached_mp4, "yt_offset": offset})
@@ -481,6 +490,7 @@ def build_storyboards(
     sb_root.mkdir(parents=True, exist_ok=True)
     font = load_cross_platform_font(14, bold=True)
     result: dict[str, list[Path]] = {}
+    tile_w, tile_h = 480, 270
 
     for p_idx, pinfo in enumerate(period_videos, start=1):
         label = pinfo["label"]
@@ -490,34 +500,36 @@ def build_storyboards(
         duration = total_frames / fps
         yt_offset = pinfo["yt_offset"]
 
-        tiles: list[Image.Image] = []
-        t = 0.0
-        while t < duration:
-            _cancel_check.get()()
-            cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * fps))
-            ok, frame = cap.read()
-            if not ok:
-                break
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            thumb = Image.fromarray(rgb).resize((320, 180), Image.Resampling.BILINEAR)
-            draw = ImageDraw.Draw(thumb)
-            badge = f"YT {format_mmss(yt_offset + t)} | +{format_mmss(t)}"
-            draw.rectangle([4, 4, 175, 24], fill=(15, 23, 42))
-            draw.text((8, 6), badge, fill=(255, 210, 60), font=font)
-            tiles.append(thumb)
-            t += interval_sec
-        cap.release()
-
         sheets: list[Path] = []
-        for s_idx in range(0, len(tiles), 20):
-            batch = tiles[s_idx : s_idx + 20]
-            sheet = Image.new("RGB", (1280, 900), (10, 15, 28))
-            for idx, tile in enumerate(batch):
-                r, c = divmod(idx, 4)
-                sheet.paste(tile, (c * 320, r * 180))
-            out_path = sb_root / f"{label}_sheet_{s_idx // 20 + 1:02d}.jpg"
-            sheet.save(out_path, quality=80)
-            sheets.append(out_path)
+        t = 0.0
+        try:
+            while t < duration:
+                sheet = Image.new("RGB", (4 * tile_w, 5 * tile_h), (10, 15, 28))
+                filled = 0
+                while filled < STORYBOARD_TILES_PER_SHEET and t < duration:
+                    _cancel_check.get()()
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * fps))
+                    ok, frame = cap.read()
+                    if not ok:
+                        break
+                    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                    thumb = Image.fromarray(rgb).resize((tile_w, tile_h), Image.Resampling.BILINEAR)
+                    draw = ImageDraw.Draw(thumb)
+                    badge = f"YT {format_mmss(yt_offset + t)} | +{format_mmss(t)}"
+                    draw.rectangle([4, 4, 175, 24], fill=(15, 23, 42))
+                    draw.text((8, 6), badge, fill=(255, 210, 60), font=font)
+                    r, c = divmod(filled, 4)
+                    sheet.paste(thumb, (c * tile_w, r * tile_h))
+                    filled += 1
+                    t += interval_sec
+                if filled:
+                    out_path = sb_root / f"{label}_sheet_{len(sheets) + 1:02d}.jpg"
+                    sheet.save(out_path, quality=80)
+                    sheets.append(out_path)
+                if filled < STORYBOARD_TILES_PER_SHEET:
+                    break
+        finally:
+            cap.release()
         result[label] = sheets
         pct = 28 + int(14 * p_idx / len(period_videos))
         on_progress(JobStage.STORYBOARDS, pct, f"Storyboards listos para {label} ({len(sheets)} hojas)")
@@ -1091,6 +1103,8 @@ def render_annotated_clips(
     job_dir: Path,
     ffmpeg_bin: str,
     on_progress: ProgressCallback,
+    *,
+    youtube_source: bool = False,
 ) -> str | None:
     """Cut raw clips, burn non-overlapping banners + multi-player arrows, and merge master MP4."""
     import cv2
@@ -1137,6 +1151,8 @@ def render_annotated_clips(
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 1280
         h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 720
+        if youtube_source and h > 720:
+            w, h = 2 * round(w * 360 / h), 720
         writer = cv2.VideoWriter(
             str(tmp_silent), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h)
         )
@@ -1151,6 +1167,8 @@ def render_annotated_clips(
             ok, frame = cap.read()
             if not ok:
                 break
+            if frame.shape[:2] != (h, w):
+                frame = cv2.resize(frame, (w, h), interpolation=cv2.INTER_AREA)
             t_rel = f_idx / fps
 
             # Pulsing tracking arrows and floor rings for each player in the play
@@ -1280,15 +1298,17 @@ def run_full_pipeline(
     plays, stats, notes = _audit_with_gemini(
         settings, request, period_videos, storyboards, job_dir, on_progress
     )
+    youtube_id = extract_youtube_id(request.source)
     master_name = render_annotated_clips(
-        period_videos, request.players, plays, job_dir, settings.ffmpeg_bin, on_progress
+        period_videos, request.players, plays, job_dir, settings.ffmpeg_bin, on_progress,
+        youtube_source=youtube_id is not None,
     )
 
     return GameSummary(
         game_id=job_id,
         title=request.title,
         source=request.source,
-        youtube_id=extract_youtube_id(request.source),
+        youtube_id=youtube_id,
         periods_analyzed=[p["label"] for p in period_videos],
         player_stats=stats,
         plays=plays,

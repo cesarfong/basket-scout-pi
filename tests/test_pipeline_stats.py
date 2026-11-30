@@ -166,7 +166,69 @@ def test_segment_download_follows_cdn_redirects(
     assert out_ts.read_bytes() == b"segment-bytes"
 
 
+def test_hls_video_prefers_full_hd_and_falls_back_to_real_720p() -> None:
+    sd = {"url": "720.m3u8", "height": 720, "protocol": "m3u8_native"}
+    hd = {**sd, "height": 1080, "url": "1080.m3u8"}
+    unusable = [{**hd, "protocol": "https"}, {**hd, "has_drm": True},
+                {**hd, "vcodec": "none"}, {**hd, "height": 2160}]
+    assert pipeline._pick_hls_video([sd, *unusable, hd]) == hd
+    assert pipeline._pick_hls_video([*unusable, sd]) == sd
+    with pytest.raises(RuntimeError, match="1080p ni en 720p"):
+        pipeline._pick_hls_video(unusable)
+
+
 # --------------------------------------------------------------------- scan coverage
+
+
+def test_storyboards_keep_full_size_tiles_across_sheet_boundary(tmp_path: Path) -> None:
+    import cv2
+    import numpy as np
+    from PIL import Image
+
+    video = tmp_path / "period.avi"
+    writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"MJPG"), 1, (64, 36))
+    try:
+        for sec in range(61):
+            color = (0, 0, 255) if sec == 60 else (0, 255, 0)
+            writer.write(np.full((36, 64, 3), color, dtype=np.uint8))
+    finally:
+        writer.release()
+
+    result = pipeline.build_storyboards(
+        [{"label": "P2", "path": video, "yt_offset": 100}], tmp_path, lambda *args: None,
+    )
+    first, last = result["P2"]
+    with Image.open(first) as sheet:
+        assert sheet.size == (1920, 1350)
+        assert sheet.getpixel((1915, 1345))[1] > 240
+    with Image.open(last) as sheet:
+        assert sheet.getpixel((475, 265))[0] > 240
+        assert max(sheet.getpixel((500, 265))) < 40
+
+
+def test_hd_youtube_input_keeps_annotated_output_at_720p(tmp_path: Path) -> None:
+    import cv2
+    from app.config import resolve_ffmpeg_bin
+    from app.models import PlayerKeyframe
+
+    ffmpeg_bin = resolve_ffmpeg_bin()
+    video = tmp_path / "full-hd.mp4"
+    pipeline._ffmpeg([ffmpeg_bin, "-y", "-f", "lavfi", "-i", "color=s=1920x1080:r=2:d=1",
+                      "-c:v", "libx264", str(video)])
+    play = _play(clip_duration_sec=1, keyframes=[
+        PlayerKeyframe(t_sec=0, player_number="10", x_px=950, head_y=240, feet_y=400),
+    ])
+    master = pipeline.render_annotated_clips(
+        [{"label": "P1", "path": video}], _players(), [play], tmp_path, ffmpeg_bin,
+        lambda *args: None, youtube_source=True,
+    )
+    cap = cv2.VideoCapture(str(tmp_path / "clips_annotated" / master))
+    try:
+        ok, frame = cap.read()
+        assert ok and frame.shape[:2] == (720, 1280)
+        assert frame[400, 982].max() > 160  # right edge of the player's floor ring
+    finally:
+        cap.release()
 
 
 def test_scan_covers_every_storyboard_sheet_and_keeps_direction_per_batch(
@@ -246,7 +308,7 @@ def test_youtube_cache_persists_and_restores_actual_offset(
     cache_dir.mkdir(parents=True)
     cached_p1 = cache_dir / "100_200.mp4"
     cached_p1.write_bytes(b"0" * 1_000_001)
-    pipeline._write_cached_offset(cached_p1, 96.5)
+    pipeline._write_cached_offset(cached_p1, 96.5, 720)
 
     # Full-cache hit should restore persisted offset without invoking yt_dlp.
     req_full = AnalyzeGameRequest(
@@ -258,10 +320,12 @@ def test_youtube_cache_persists_and_restores_actual_offset(
     out_full = pipeline.prepare_period_videos(req_full, job1, _settings(tmp_path), lambda *a: None)
     assert out_full == [{"label": "P1", "path": cached_p1, "yt_offset": 96.5}]
 
-    # Partial cache: P2's offset-only metadata predates original-language selection.
+    # P2 has the previous 720p-only policy, despite already using original audio.
     cached_p2 = cache_dir / "300_400.mp4"
     cached_p2.write_bytes(b"0" * 1_000_001)
-    cached_p2.with_suffix(".json").write_text(json.dumps({"yt_offset": 300}), encoding="utf-8")
+    cached_p2.with_suffix(".json").write_text(
+        json.dumps({"yt_offset": 300, "audio_policy": pipeline._AUDIO_POLICY}), encoding="utf-8"
+    )
 
     class FakeYDL:
         def __init__(self, opts):
@@ -274,7 +338,10 @@ def test_youtube_cache_persists_and_restores_actual_offset(
             return False
 
         def extract_info(self, source, download=False, ie_key=None, process=False):
-            return {"formats": [{"format_id": "232", "url": "https://r1.googlevideo.com/v.m3u8"}]}
+            return {"formats": [
+                {"format_id": "270", "height": 1080, "protocol": "m3u8_native",
+                 "url": "https://r1.googlevideo.com/v.m3u8"},
+            ]}
 
     monkeypatch.setitem(sys.modules, "yt_dlp", types.SimpleNamespace(YoutubeDL=FakeYDL))
     monkeypatch.setattr(pipeline, "parse_m3u8", lambda url: [(10.0, "https://r1.googlevideo.com/seg")])
@@ -300,6 +367,7 @@ def test_youtube_cache_persists_and_restores_actual_offset(
         {"label": "P2", "path": cached_p2, "yt_offset": 294.25},
     ]
     assert pipeline._read_cached_offset(cached_p2) == 294.25
+    assert json.loads(cached_p2.with_suffix(".json").read_text())["height"] == 1080
 
 
 
