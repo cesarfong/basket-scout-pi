@@ -392,8 +392,16 @@ def prepare_period_videos(
         if a_segs:
             _download_segments(a_segs, p.start_sec, p.end_sec, a_ts)
             cmd.extend(["-i", str(a_ts), "-map", "0:v:0", "-map", "1:a:0"])
-        cmd.extend(["-c", "copy", "-movflags", "+faststart", str(cached_mp4)])
-        _ffmpeg(cmd)
+        import tempfile
+
+        with tempfile.NamedTemporaryFile(dir=cache_dir, suffix=".mp4", delete=False) as tmp:
+            pending_mp4 = Path(tmp.name)
+        try:
+            cmd.extend(["-c", "copy", "-movflags", "+faststart", str(pending_mp4)])
+            _ffmpeg(cmd)
+            pending_mp4.replace(cached_mp4)
+        finally:
+            pending_mp4.unlink(missing_ok=True)
         v_ts.unlink(missing_ok=True)
         a_ts.unlink(missing_ok=True)
         outputs.append({"label": p.label, "path": cached_mp4, "yt_offset": offset})
