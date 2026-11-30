@@ -98,8 +98,8 @@ class Settings:
             ffmpeg_bin=resolve_ffmpeg_bin(),
             vision_provider=(os.getenv("VISION_PROVIDER", "gemini").strip().lower() or "gemini"),
             kimi_api_key=os.getenv("KIMI_API_KEY", "").strip(),
-            kimi_base_url=(
-                os.getenv("KIMI_BASE_URL", "https://api.moonshot.ai/v1").strip().rstrip("/")
+            kimi_base_url=_base_url(
+                os.getenv("KIMI_BASE_URL", "https://api.moonshot.ai/v1").strip()
                 or "https://api.moonshot.ai/v1"
             ),
             kimi_scan_model=(os.getenv("KIMI_SCAN_MODEL", "kimi-k2.5").strip() or "kimi-k2.5"),
