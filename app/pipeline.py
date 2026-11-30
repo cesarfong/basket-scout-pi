@@ -10,6 +10,7 @@ import os
 import re
 import stat
 import subprocess
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -292,6 +293,40 @@ def _download_segments(
     return first_offset
 
 
+def _read_cached_offset(mp4_path: Path) -> float | None:
+    if not mp4_path.is_file() or mp4_path.stat().st_size <= 1_000_000:
+        return None
+    meta_path = mp4_path.with_suffix(".json")
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    offset = data.get("yt_offset")
+    if isinstance(offset, bool) or not isinstance(offset, (int, float)):
+        return None
+    offset_f = float(offset)
+    return offset_f if math.isfinite(offset_f) and offset_f >= 0 else None
+
+
+def _write_cached_offset(mp4_path: Path, offset: float) -> None:
+    meta_path = mp4_path.with_suffix(".json")
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=mp4_path.parent,
+        suffix=".json",
+        delete=False,
+    ) as tmp:
+        pending_meta = Path(tmp.name)
+        json.dump({"yt_offset": offset}, tmp)
+    try:
+        pending_meta.replace(meta_path)
+    finally:
+        pending_meta.unlink(missing_ok=True)
+
+
 def prepare_period_videos(
     request: AnalyzeGameRequest,
     job_dir: Path,
@@ -336,17 +371,16 @@ def prepare_period_videos(
     for p in periods:
         local_mp4 = dl_dir / f"{p.label}_{p.start_sec}_{p.end_sec}.mp4"
         cached_mp4 = cache_dir / f"{p.start_sec}_{p.end_sec}.mp4"
-        hit = (
-            local_mp4
-            if local_mp4.is_file() and local_mp4.stat().st_size > 1_000_000
-            else cached_mp4
-            if cached_mp4.is_file() and cached_mp4.stat().st_size > 1_000_000
-            else None
-        )
-        if not hit:
+        hit: tuple[Path, float] | None = None
+        for candidate in (local_mp4, cached_mp4):
+            cached_offset = _read_cached_offset(candidate)
+            if cached_offset is not None:
+                hit = (candidate, cached_offset)
+                break
+        if hit is None:
             cached_outputs = []
             break
-        cached_outputs.append({"label": p.label, "path": hit, "yt_offset": float(p.start_sec)})
+        cached_outputs.append({"label": p.label, "path": hit[0], "yt_offset": hit[1]})
     if cached_outputs:
         on_progress(JobStage.DOWNLOADING, 25, "Video reutilizado desde caché local (sin re-descarga).")
         return cached_outputs
@@ -373,11 +407,14 @@ def prepare_period_videos(
     for idx, p in enumerate(periods, start=1):
         out_mp4 = dl_dir / f"{p.label}_{p.start_sec}_{p.end_sec}.mp4"
         cached_mp4 = cache_dir / f"{p.start_sec}_{p.end_sec}.mp4"
-        if out_mp4.is_file() and out_mp4.stat().st_size > 1_000_000:
-            outputs.append({"label": p.label, "path": out_mp4, "yt_offset": float(p.start_sec)})
-            continue
-        if cached_mp4.is_file() and cached_mp4.stat().st_size > 1_000_000:
-            outputs.append({"label": p.label, "path": cached_mp4, "yt_offset": float(p.start_sec)})
+        hit = None
+        for candidate in (out_mp4, cached_mp4):
+            cached_offset = _read_cached_offset(candidate)
+            if cached_offset is not None:
+                hit = (candidate, cached_offset)
+                break
+        if hit is not None:
+            outputs.append({"label": p.label, "path": hit[0], "yt_offset": hit[1]})
             continue
 
         on_progress(
@@ -392,8 +429,6 @@ def prepare_period_videos(
         if a_segs:
             _download_segments(a_segs, p.start_sec, p.end_sec, a_ts)
             cmd.extend(["-i", str(a_ts), "-map", "0:v:0", "-map", "1:a:0"])
-        import tempfile
-
         with tempfile.NamedTemporaryFile(dir=cache_dir, suffix=".mp4", delete=False) as tmp:
             pending_mp4 = Path(tmp.name)
         try:
@@ -402,6 +437,7 @@ def prepare_period_videos(
             pending_mp4.replace(cached_mp4)
         finally:
             pending_mp4.unlink(missing_ok=True)
+        _write_cached_offset(cached_mp4, offset)
         v_ts.unlink(missing_ok=True)
         a_ts.unlink(missing_ok=True)
         outputs.append({"label": p.label, "path": cached_mp4, "yt_offset": offset})
