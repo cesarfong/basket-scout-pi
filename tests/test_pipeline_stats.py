@@ -224,7 +224,7 @@ def test_youtube_cache_persists_and_restores_actual_offset(
     cache_dir.mkdir(parents=True)
     cached_p1 = cache_dir / "100_200.mp4"
     cached_p1.write_bytes(b"0" * 1_000_001)
-    (cache_dir / "100_200.json").write_text(json.dumps({"yt_offset": 96.5}), encoding="utf-8")
+    pipeline._write_cached_offset(cached_p1, 96.5)
 
     # Full-cache hit should restore persisted offset without invoking yt_dlp.
     req_full = AnalyzeGameRequest(
@@ -236,9 +236,10 @@ def test_youtube_cache_persists_and_restores_actual_offset(
     out_full = pipeline.prepare_period_videos(req_full, job1, _settings(tmp_path), lambda *a: None)
     assert out_full == [{"label": "P1", "path": cached_p1, "yt_offset": 96.5}]
 
-    # Partial cache: P1 has valid metadata, P2 has an MP4 without metadata (must be a miss).
+    # Partial cache: P2's offset-only metadata predates original-language selection.
     cached_p2 = cache_dir / "300_400.mp4"
     cached_p2.write_bytes(b"0" * 1_000_001)
+    cached_p2.with_suffix(".json").write_text(json.dumps({"yt_offset": 300}), encoding="utf-8")
 
     class FakeYDL:
         def __init__(self, opts):
@@ -276,7 +277,7 @@ def test_youtube_cache_persists_and_restores_actual_offset(
         {"label": "P1", "path": cached_p1, "yt_offset": 96.5},
         {"label": "P2", "path": cached_p2, "yt_offset": 294.25},
     ]
-    assert json.loads((cache_dir / "300_400.json").read_text(encoding="utf-8")) == {"yt_offset": 294.25}
+    assert pipeline._read_cached_offset(cached_p2) == 294.25
 
 
 
@@ -293,3 +294,17 @@ def test_pick_original_hls_audio_avoids_dubbed_track() -> None:
     picked = pipeline._pick_original_hls_audio(formats)
     assert picked is not None
     assert picked["format_id"] == "234-0"
+
+
+@pytest.mark.parametrize("note", ["Spanish (original)", "", "English (auto-dubbed)"])
+def test_audio_prefers_234_within_tier(note: str) -> None:
+    formats = [{"format_id": fid, "format_note": note, "url": "audio"} for fid in ("233", "234")]
+    assert pipeline._pick_original_hls_audio(formats) is formats[1]
+
+
+def test_audio_prefers_original_233_over_unlabelled_234() -> None:
+    formats = [
+        {"format_id": "234", "url": "audio"},
+        {"format_id": "233", "format_note": "Spanish (original)", "url": "audio"},
+    ]
+    assert pipeline._pick_original_hls_audio(formats) is formats[1]

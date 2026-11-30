@@ -293,6 +293,9 @@ def _download_segments(
     return first_offset
 
 
+_AUDIO_POLICY = "original-first-234"
+
+
 def _read_cached_offset(mp4_path: Path) -> float | None:
     if not mp4_path.is_file() or mp4_path.stat().st_size <= 1_000_000:
         return None
@@ -301,7 +304,7 @@ def _read_cached_offset(mp4_path: Path) -> float | None:
         data = json.loads(meta_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if not isinstance(data, dict):
+    if not isinstance(data, dict) or data.get("audio_policy") != _AUDIO_POLICY:
         return None
     offset = data.get("yt_offset")
     if isinstance(offset, bool) or not isinstance(offset, (int, float)):
@@ -320,7 +323,7 @@ def _write_cached_offset(mp4_path: Path, offset: float) -> None:
         delete=False,
     ) as tmp:
         pending_meta = Path(tmp.name)
-        json.dump({"yt_offset": offset}, tmp)
+        json.dump({"yt_offset": offset, "audio_policy": _AUDIO_POLICY}, tmp)
     try:
         pending_meta.replace(meta_path)
     finally:
@@ -336,6 +339,7 @@ def _pick_original_hls_audio(formats: list[dict]) -> dict | None:
     ]
     if not hls_audio:
         return None
+    hls_audio.sort(key=lambda f: not str(f["format_id"]).startswith("234"))
     for f in hls_audio:
         note = str(f.get("format_note", "")).lower()
         if "original" in note and "dubbed" not in note:
