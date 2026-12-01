@@ -462,3 +462,54 @@ def test_audio_prefers_original_233_over_unlabelled_234() -> None:
         {"format_id": "233", "format_note": "Spanish (original)", "url": "audio"},
     ]
     assert pipeline._pick_original_hls_audio(formats) is formats[1]
+
+
+def test_refresh_cache_deletes_cached_period_and_redownloads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.models import PeriodRange
+    cache_dir = tmp_path / "cache" / "youtube" / "dQw4w9WgXcQ"
+    cache_dir.mkdir(parents=True)
+    cached_p1 = cache_dir / "100_200.mp4"
+    cached_p1.write_bytes(b"old-cached-bytes")
+    pipeline._write_cached_offset(cached_p1, 96.5, 1080)
+
+    class FakeYDL:
+        def __init__(self, opts):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, source, download=False, ie_key=None, process=False):
+            return {
+                "formats": [
+                    {
+                        "format_id": "270",
+                        "height": 1080,
+                        "protocol": "m3u8_native",
+                        "vcodec": "avc1",
+                        "url": "https://r1.googlevideo.com/v.m3u8",
+                    }
+                ]
+            }
+
+    import yt_dlp
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
+    monkeypatch.setattr(pipeline, "parse_m3u8", lambda _u: [(100.0, "https://r1.googlevideo.com/seg.ts")])
+    monkeypatch.setattr(pipeline, "_download_segments", lambda _s, _a, _b, dest: (dest.write_bytes(b"ts"), 99.0)[1])
+    monkeypatch.setattr(pipeline, "_ffmpeg", lambda cmd: Path(cmd[-1]).write_bytes(b"new-mp4-bytes"))
+
+    req = AnalyzeGameRequest(
+        source="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        periods=[PeriodRange(label="P1", start_sec=100, end_sec=200)],
+        players=_players(),
+        refresh_cache=True,
+    )
+    out = pipeline.prepare_period_videos(req, tmp_path / "jobs" / "job2", _settings(tmp_path), lambda *a: None)
+    assert out == [{"label": "P1", "path": cached_p1, "yt_offset": 99.0}]
+    assert cached_p1.read_bytes() == b"new-mp4-bytes"

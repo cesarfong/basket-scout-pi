@@ -452,6 +452,7 @@ $("newGameForm").addEventListener("submit", (e) => {
     team_name_on_scoreboard: $("scoreboard").value.trim().toUpperCase() || "NORTE",
     players: players.map((p) => Object.fromEntries(PLAYER_FIELDS.map((f) => [f, p[f]]))),
     periods: outPeriods,
+    refresh_cache: $("refreshCache").checked,
   };
   postGame(payload, $("submitBtn"));
 });
@@ -630,6 +631,10 @@ def render_home_page(
           <label class="field">Sigla en el marcador<input id="scoreboard" type="text" placeholder="NORTE" style="text-transform:uppercase"></label>
         </div>
         <p class="small muted" style="margin:8px 0 0">La sigla se usa para detectar cada subida real del marcador de tu club.</p>
+        <label style="display:flex;align-items:center;gap:8px;margin-top:12px;font-size:13px;cursor:pointer;color:var(--soft)">
+          <input id="refreshCache" type="checkbox" style="width:auto;margin:0">
+          Si ya existe en caché, eliminar y volver a descargar desde YouTube
+        </label>
       </section>
 
       <section class="panel">
@@ -797,9 +802,12 @@ def _render_progress_page(job: JobState, prefix: str, csrf: str, nonce: str) -> 
             f'<a class="btn" href="{_e(prefix)}/">Volver al inicio</a></div>'
         )
     live = "" if failed or job.stage == JobStage.COMPLETED else (
+        '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">'
         '<span class="small muted" style="display:inline-flex;align-items:center;gap:8px;background:var(--card);'
         'border:1px solid var(--border);border-radius:999px;padding:6px 12px">'
         '<span class="dot" style="background:var(--accent)" aria-hidden="true"></span>Se actualiza solo cada 4 s</span>'
+        '<button type="button" id="cancelBtn" class="btn btn-danger" style="padding:7px 14px;font-size:13px">Detener análisis</button>'
+        '</div>'
     )
 
     base = job.request.model_dump()
@@ -853,7 +861,16 @@ def _render_progress_page(job: JobState, prefix: str, csrf: str, nonce: str) -> 
             "});"
         )
     elif job.stage != JobStage.COMPLETED:
-        script = "setTimeout(() => location.reload(), 4000);"
+        script = (
+            f"const JOB_ID = {_script_json(job.job_id)};\n"
+            'document.getElementById("cancelBtn").addEventListener("click", async (e) => {\n'
+            "  e.target.disabled = true;\n"
+            '  e.target.textContent = "Deteniendo...";\n'
+            '  await webFetch("/web/games/" + encodeURIComponent(JOB_ID) + "/cancel", {method: "POST"});\n'
+            "  location.reload();\n"
+            "});\n"
+            "setTimeout(() => location.reload(), 4000);"
+        )
 
     return _page(f"{job.title} — Progreso", body, nav="games", head_extra=_PROGRESS_CSS,
                  script=script, prefix=prefix, csrf=csrf, nonce=nonce)

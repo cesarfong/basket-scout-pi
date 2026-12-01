@@ -82,6 +82,10 @@ class AnalyzeGameRequest(BaseModel):
         default="NORTE",
         description="Team label or abbreviation shown on the scoreboard",
     )
+    refresh_cache: bool = Field(
+        default=False,
+        description="If true, delete cached YouTube video files for this game and re-download",
+    )
 
 
 class PlayerKeyframe(BaseModel):
