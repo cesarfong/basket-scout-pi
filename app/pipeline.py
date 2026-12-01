@@ -402,6 +402,15 @@ def prepare_period_videos(
     cache_dir = job_dir.parent.parent / "cache" / "youtube" / yt_id
     cache_dir.mkdir(parents=True, exist_ok=True)
 
+    if request.refresh_cache:
+        for p in periods:
+            for stale in (
+                dl_dir / f"{p.label}_{p.start_sec}_{p.end_sec}.mp4",
+                cache_dir / f"{p.start_sec}_{p.end_sec}.mp4",
+            ):
+                stale.unlink(missing_ok=True)
+                stale.with_suffix(".json").unlink(missing_ok=True)
+
     # If every requested period is already cached from an earlier job, skip YouTube completely.
     cached_outputs: list[dict] = []
     for p in periods:

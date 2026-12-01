@@ -39,6 +39,7 @@ def create_mcp_server(job_manager: JobManager) -> MCPServer:
         players: list[dict] | None = None,
         periods: list[dict] | None = None,
         team_name_on_scoreboard: str = "NORTE",
+        refresh_cache: bool = False,
     ) -> dict:
         """Start a background basketball video analysis job.
 
@@ -48,6 +49,7 @@ def create_mcp_server(job_manager: JobManager) -> MCPServer:
             players: Optional list of player dicts ({name, number, team, position, uniform, shoes, arrow_color}). Defaults to sample player #10.
             periods: Optional list of period dicts ({label, start_sec, end_sec}).
             team_name_on_scoreboard: Team name shown on the scoreboard.
+            refresh_cache: If true, delete cached YouTube periods and re-download.
         """
         _authorize("analyze")
         parsed_players = (
@@ -64,6 +66,7 @@ def create_mcp_server(job_manager: JobManager) -> MCPServer:
             players=parsed_players,
             periods=parsed_periods,
             team_name_on_scoreboard=team_name_on_scoreboard,
+            refresh_cache=refresh_cache,
         )
         try:
             state = job_manager.submit(req)
