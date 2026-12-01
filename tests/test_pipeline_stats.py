@@ -371,6 +371,24 @@ def test_youtube_cache_persists_and_restores_actual_offset(
 
 
 
+def test_exported_clips_cover_audit_window_and_three_seconds_after_play(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake_vision(settings, stage, prompt, images):
+        if stage == "scan":
+            return {"scoreboard_increments_yt_sec": [105, 160]}
+        return {"include_clip": True}
+
+    monkeypatch.setattr(pipeline, "_vision_generate_json", fake_vision)
+    monkeypatch.setattr(pipeline, "build_zoom_grid", lambda *args: None)
+    plays, _, _ = pipeline._audit_with_gemini(
+        _settings(tmp_path), AnalyzeGameRequest(source="game.mp4", players=_players()),
+        [{"label": "P1", "path": tmp_path / "game.mp4", "yt_offset": 100.0}],
+        {"P1": [tmp_path / "sheet.jpg"]}, tmp_path, lambda *args: None,
+    )
+    assert [(p.clip_start_sec, p.clip_duration_sec) for p in plays] == [(0, 8), (48, 15)]
+
+
 def test_close_candidates_are_audited_while_later_grids_are_prepared(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

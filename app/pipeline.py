@@ -546,6 +546,11 @@ def build_storyboards(
     return result
 
 
+def _audit_window(yt_sec: int, yt_offset: float) -> tuple[float, float]:
+    rel_end = max(1.0, yt_sec - yt_offset)
+    return max(0.0, rel_end - 12.0), rel_end
+
+
 def build_zoom_grid(
     video_path: Path,
     yt_offset: float,
@@ -553,7 +558,7 @@ def build_zoom_grid(
     attack_direction: str,
     out_path: Path,
 ) -> Path:
-    """Create a 3x3 2.5x-zoomed offensive rim sequence around a scoreboard change."""
+    """Create a 4x3 (12s) 2.5x-zoomed offensive rim sequence around a candidate play."""
     import cv2
     from PIL import Image, ImageDraw
 
@@ -561,30 +566,30 @@ def build_zoom_grid(
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 1280
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 720
-    font = load_cross_platform_font(22, bold=True)
+    font = load_cross_platform_font(18, bold=True)
 
-    rel_end = max(1.0, yt_sec - yt_offset)
-    rel_start = max(0.0, rel_end - 8.0)
+    rel_start, rel_end = _audit_window(yt_sec, yt_offset)
+    span = max(1.0, rel_end - rel_start)
     crop_w = int(width * 0.65)
     x0 = 0 if attack_direction.upper() == "LEFT" else max(0, width - crop_w)
     x1 = x0 + crop_w
 
-    sheet = Image.new("RGB", (1920, 1080), (10, 15, 28))
-    for i in range(9):
+    sheet = Image.new("RGB", (1920, 810), (10, 15, 28))
+    for i in range(12):
         _cancel_check.get()()
-        t = rel_start + i * (8.0 / 8.0)
+        t = rel_start + i * (span / 11.0)
         cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * fps))
         ok, frame = cap.read()
         if not ok:
             continue
         cropped = frame[0:height, x0:x1]
         rgb = cv2.cvtColor(cropped, cv2.COLOR_BGR2RGB)
-        tile = Image.fromarray(rgb).resize((640, 360), Image.Resampling.BICUBIC)
+        tile = Image.fromarray(rgb).resize((480, 270), Image.Resampling.BICUBIC)
         draw = ImageDraw.Draw(tile)
-        draw.rectangle([8, 8, 220, 38], fill=(15, 23, 42))
-        draw.text((14, 11), f"YT {format_mmss(yt_offset + t)}", fill=(56, 189, 248), font=font)
-        r, c = divmod(i, 3)
-        sheet.paste(tile, (c * 640, r * 360))
+        draw.rectangle([6, 6, 175, 32], fill=(15, 23, 42))
+        draw.text((10, 9), f"YT {format_mmss(yt_offset + t)}", fill=(56, 189, 248), font=font)
+        r, c = divmod(i, 4)
+        sheet.paste(tile, (c * 480, r * 270))
     cap.release()
     sheet.save(out_path, quality=88)
     return out_path
@@ -624,7 +629,8 @@ def _gemini_generate_json(
     payload = {
         "contents": [{"parts": parts}],
         "generationConfig": {
-            "temperature": 0.1,
+            "temperature": 0.0,
+            "seed": 42,
             "responseMimeType": "application/json",
         },
     }
@@ -803,15 +809,20 @@ def _scan_period_batches(
             f"Detectando dirección de aro y canastas en {label} "
             f"(YT {format_mmss(start)}–{format_mmss(end)})...",
         )
+        roster_lines = "\n".join(
+            f"- {p.name} (#{p.number}, {p.uniform}; {p.shoes}; {p.socks})"
+            for p in request.players
+        )
         prompt = (
             f"Analyze these basketball storyboard contact sheets for period {label}, "
             f"covering YouTube time {format_mmss(start)} to {format_mmss(end)}.\n"
             f"Team on scoreboard: {request.team_name_on_scoreboard}.\n"
+            f"Tracked players:\n{roster_lines}\n"
             "Each tile is labeled with its YouTube timestamp (YT MM:SS).\n"
             "Return JSON with keys:\n"
             '  "attack_direction": "LEFT" or "RIGHT" (which rim the team attacks),\n'
-            '  "scoreboard_increments_yt_sec": [integer YouTube seconds ONLY when this team\'s own score increases],\n'
-            '  "notable_hustle_yt_sec": [at most 1 integer YouTube second if there is a major steal/rebound/error, else []].'
+            '  "scoreboard_increments_yt_sec": [every integer YouTube second when this team\'s score increases or scores a visible basket],\n'
+            '  "notable_hustle_yt_sec": [up to 3 integer YouTube seconds where a tracked player drives, rebounds, steals, defends, or has a coachable moment].'
         )
         res = _vision_generate_json(settings, "scan", prompt, batch)
         direction = str(res.get("attack_direction", "RIGHT")).upper()
@@ -990,7 +1001,7 @@ def _audit_with_gemini(
             zoom_path = zoom_dir / f"{label}_{yt_sec}.jpg"
             build_zoom_grid(pinfo["path"], pinfo["yt_offset"], yt_sec, direction, zoom_path)
             stage2_prompt = (
-                "You are an expert youth basketball video scout. Inspect this 3x3 2.5x-zoomed sequence "
+                "You are an expert youth basketball video scout. Inspect this 4x3 (12s) 2.5x-zoomed sequence "
                 f"from period {label} around YT {format_mmss(yt_sec)} (attacking {direction}).\n"
                 f"Tracked players:\n{roster_desc}\n\n"
                 "NEVER confuse an assist/pass with a shot made by the tracked player. "
@@ -1037,8 +1048,7 @@ def _audit_with_gemini(
             if not res.get("include_clip", False):
                 continue
 
-            rel_end = max(1.0, yt_sec - pinfo["yt_offset"])
-            clip_start = max(0.0, rel_end - 9.0)
+            clip_start, rel_end = _audit_window(yt_sec, pinfo["yt_offset"])
             kfs = [
                 PlayerKeyframe(
                     t_sec=float(k.get("t_sec", 2.0)),
@@ -1071,7 +1081,7 @@ def _audit_with_gemini(
                     scorer_number=roles["scorer_number"],
                     assist_number=roles["assist_number"],
                     clip_start_sec=clip_start,
-                    clip_duration_sec=12.0,
+                    clip_duration_sec=rel_end - clip_start + 3.0,
                     keyframes=kfs,
                 )
             )
