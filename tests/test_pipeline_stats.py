@@ -471,7 +471,7 @@ def test_refresh_cache_deletes_cached_period_and_redownloads(
     cache_dir = tmp_path / "cache" / "youtube" / "dQw4w9WgXcQ"
     cache_dir.mkdir(parents=True)
     cached_p1 = cache_dir / "100_200.mp4"
-    cached_p1.write_bytes(b"old-cached-bytes")
+    cached_p1.write_bytes(b"0" * 1_000_001)
     pipeline._write_cached_offset(cached_p1, 96.5, 1080)
 
     class FakeYDL:
