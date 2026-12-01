@@ -537,6 +537,11 @@ def build_storyboards(
     return result
 
 
+def _audit_window(yt_sec: int, yt_offset: float) -> tuple[float, float]:
+    rel_end = max(1.0, yt_sec - yt_offset)
+    return max(0.0, rel_end - 12.0), rel_end
+
+
 def build_zoom_grid(
     video_path: Path,
     yt_offset: float,
@@ -554,8 +559,7 @@ def build_zoom_grid(
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 720
     font = load_cross_platform_font(18, bold=True)
 
-    rel_end = max(1.0, yt_sec - yt_offset)
-    rel_start = max(0.0, rel_end - 12.0)
+    rel_start, rel_end = _audit_window(yt_sec, yt_offset)
     span = max(1.0, rel_end - rel_start)
     crop_w = int(width * 0.65)
     x0 = 0 if attack_direction.upper() == "LEFT" else max(0, width - crop_w)
@@ -1035,8 +1039,7 @@ def _audit_with_gemini(
             if not res.get("include_clip", False):
                 continue
 
-            rel_end = max(1.0, yt_sec - pinfo["yt_offset"])
-            clip_start = max(0.0, rel_end - 9.0)
+            clip_start, rel_end = _audit_window(yt_sec, pinfo["yt_offset"])
             kfs = [
                 PlayerKeyframe(
                     t_sec=float(k.get("t_sec", 2.0)),
@@ -1069,7 +1072,7 @@ def _audit_with_gemini(
                     scorer_number=roles["scorer_number"],
                     assist_number=roles["assist_number"],
                     clip_start_sec=clip_start,
-                    clip_duration_sec=12.0,
+                    clip_duration_sec=rel_end - clip_start + 3.0,
                     keyframes=kfs,
                 )
             )
