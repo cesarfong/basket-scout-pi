@@ -1,81 +1,33 @@
 ---
 name: basket-scout
-description: Analyze youth or amateur basketball game videos from YouTube or local MP4 files to evaluate one or more players' performance (points, assists/playmaking, rebounds, defense, distance covered, and areas to improve), audit every basket frame-by-frame with 2.5x zoom so assists are never confused with points, cut individual MP4 highlight/improvement clips with burned-in coaching titles, tracking arrows, and floor rings, and generate an interactive coaching dashboard. Use when the user shares a basketball game link or video and asks how a player played.
+description: Use Basket Scout MCP first to analyze a basketball game, check progress, or discuss a player's results and clips. If the code fails, complete the missing work manually from available footage or verified results.
 ---
 
-# Basket Scout — Frame-Verified Basketball Player Video Analysis & Highlight Builder
+# Basket Scout
 
-This skill implements a **100% frame-verified computer-vision workflow** (OpenCV + FFmpeg + parallel HLS segment downloading) to analyze specific basketball players in a game video without suffering from the 1-FPS / low-resolution hallucinations of standard web video LLMs.
+Use the app first. While it is working, the assistant submits the game and explains the result; it does not run a parallel analysis. If a technical failure prevents the app from delivering the requested result, switch to **manual recovery** for the unfinished part.
 
-## Why This Workflow Is Required (Never Skip)
+## Choose the operation
 
-Standard web video uploads (e.g., uploading a 15-minute period directly to an LLM at 1 FPS) routinely hallucinate basketball stats from wide-angle sideline cameras:
-1. **Assists vs. Points confusion:** When a player pushes the ball in transition and passes to a cutting teammate who scores 1 second later, 1-FPS models attribute the basket to the ball-handler.
-2. **Half-time basket switch:** Teams switch offensive baskets at halftime (between Period 2 and Period 3). Without verifying which basket the team attacks in each period, defensive rebounds under the opponent's rim get misclassified as offensive shots.
-3. **Low-contrast jersey numbers:** Light-on-light jersey numbers blur at >10 meters. Tracking the player reliably requires combining **jersey number + shoe color/model + sock height + period play intervals**.
+- **Existing analysis:** Use the `job_id` already in the conversation. If the user refers to a previous game without an ID, use `list_games` to find it; clarify the match if needed. Do not start another analysis to answer a follow-up.
+- **New analysis:** Collect the YouTube URL or a server-accessible MP4 under `LOCAL_MEDIA_DIR`, the scoreboard team label and the tracked players' names and jersey numbers. Pass along known uniform, shoes and socks, and any supplied period ranges (`label`, `start_sec`, `end_sec`). Ask only for missing identifying details; do not substitute the demo player. Submit once with `analyze_game` and retain the returned `job_id`. Leave `refresh_cache` off unless the user requests a fresh download.
+- **Progress or results:** Use `get_job_status` for progress. Use its `summary` if present; for the results of a finished job, `get_game_summary` returns the same summary. If still running, report the current stage rather than polling in a loop.
 
-Always follow the 6 phases below in order.
+## If something fails
 
-## Context & Speed Rule (Keep Main Chat Fast)
+- If a **read** times out or the connection drops, retry that read once. If `analyze_game` times out, do **not** retry the submission: it may already be queued. Check `get_job_status` if you have the ID; otherwise use `list_games` and confirm any ambiguous match with the user.
+- If the service explicitly **rejects the input**, identify the field from the error and correct it using facts already supplied, or ask for the missing value. Once corrected, submit once. If access is denied or the queue is full, explain what needs to change rather than repeating the call.
+- If a job **fails after it starts**, read the status and note which output is missing. If the job cannot finish, proceed with manual recovery rather than just reporting the error or submitting a duplicate job. An unavailable service before submission also qualifies. A pending job, an uncertain submission, denied access or a user cancellation does not.
 
-Reading 30–50+ storyboard and 2.5x zoom JPGs directly in the main conversation bloats the context window and slows down every subsequent turn.
-- **Delegate bulk visual inspection to a subagent:** Invoke a `research` (or `self`) subagent (or parallel subagents, e.g. one per period) to read the Phase 3 storyboards (`storyboards/*.jpg`) and Phase 4 zoomed basket grids (`scoring_plays/*.jpg`) and return **only structured text/JSON** (offensive basket direction, scoreboard timestamps, scorer/assister identification, and exact play timestamps/coordinates).
-- Keep the main conversation clean with only scripts, structured play logs, `preview_clips_annotated.jpg` (1 single preview image), and the final dashboard (or use the `basket-scout-pi` MCP + FastAPI server).
+## Manual recovery
 
----
+1. Reuse any available verified results or clips. Work only on the requested part that failed, using footage the user is authorized to share and tools available in the session. If a required input is missing, ask for that specific video, interval or summary; do not assume a server-local path is accessible.
+2. **If the visual audit failed:** review the requested periods, note timestamps and use the scoreboard or a contact sheet only to locate plays. Inspect consecutive source frames around the pass, release and made basket. Identify the shooter and passer independently using the roster and visible uniform details. Record the time, player, action and evidence; leave unclear roles unverified. Count each verified play once, and report only the periods actually reviewed.
+3. **If only a media export failed:** use the verified play timestamps to produce the missing clip, reel or preview without redoing the scoring. Check that the output opens and that any player marker follows the intended player. If export is unavailable, give the usable timestamps rather than a nonexistent file link.
+4. Label the result **manual** (or **partial manual**), distinguish it from the app's outputs, and state what remains unresolved. Do not overwrite the job, mark it complete in MCP, or launch a replacement without the user's confirmation.
 
-## Phase 1: Collect Player Profile & Playing Intervals
+## Explain the result
 
-Before running scripts, confirm:
-1. **Video source:** YouTube URL (or local `.mp4` path).
-2. **Player identity (Single-Player or Multi-Player Roster):**
-   - Example profile: **Club Atlético Norte**, blue uniform with white numbers, **Jersey `#10`**, **Small Forward (`Alero`)**, wearing **white basketball sneakers** and white mid-calf socks.
-   - **Multi-Player Mode:** Maintain a `players` roster list where each player has `{name, number, team, position, uniform, shoes, socks, arrow_color, periods_played}`.
-   - Audit all tracked players simultaneously from the same zoomed basket sheets, and render either per-player reels or a combined multi-player reel with color-coded tracking arrows + floor rings.
-3. **Periods / time ranges played:** If the user provides timestamp ranges when the players are on the court, download **only those ranges**.
+For a successful analysis, use the returned `player_stats`, `plays` and `scoring_audit_notes` without re-auditing the video. A player's presence in a clip does not mean they scored or assisted. In either mode, distinguish estimates from measurements.
 
----
-
-## Phase 2: Fast Parallel HLS Segment Download (Bypass YouTube Throttling)
-
-YouTube throttles single-stream progressive/DASH downloads (`format 136`/`137`) after ~20 MB. Always download using the **MPEG-TS HLS manifest (`format 232` for 720p video + `format 234-1` for audio)** with a 24-thread `ThreadPoolExecutor`, binary-concatenating `.ts` segments and remuxing with `ffmpeg -c copy`.
-- Reference script: `skills/basket-scout/scripts/pipeline_template.py` (or `app/pipeline.py` in `basket-scout-pi`).
-
----
-
-## Phase 3: 3-Second Storyboard Contact Sheets & Basket Direction Check
-
-Run an OpenCV pass sampling 1 frame every `3.0` seconds across each period MP4 and assembling `4x5` contact sheets (`1920x1350` JPGs) labeled with both **YouTube timestamp (`YT MM:SS`)** and **period file offset (`+MM:SS`)**.
-
-Delegate reading the contact sheets (`storyboards/*.jpg`) to a subagent (e.g., one per period) to log without loading the images into the main chat:
-1. **Offensive basket direction per period:** Which rim (`LEFT` or `RIGHT`) the team attacks in the 1st half vs. 2nd half/OT.
-2. **Every scoreboard increment for the team:** Exact YouTube second (`yt_sec`) whenever the scoreboard ticks up by `+1`, `+2`, or `+3`.
-
----
-
-## Phase 4: 2.5x Zoom Frame-by-Frame Basket Audit
-
-For **every** scoreboard increment while the tracked players are on the court:
-1. Extract a `9-frame` overview covering `8 seconds` leading up to the scoreboard change to locate the play, then inspect consecutive frames at the source frame rate around the pass, shot release, and basket; expand the window if the scoring action is not visible.
-2. Crop tightly (`2.5x` zoom) onto the **offensive half-court and rim** (`LEFT` or `RIGHT`).
-3. **Delegate visual inspection to a subagent** to verify only what the footage supports, marking the attribution **unverified** if the decisive action or player identity remains unclear:
-   - Who shot the ball (check shoe color, sock height, and jersey number).
-   - Who drove, drew defenders, or delivered the assist / entry pass.
-   - Where each tracked player was positioned.
-
-Never guess or attribute a basket unless the zoomed frames show that player releasing the shot that goes in.
-
----
-
-## Phase 5: Cut & Annotate MP4 Clips (Titles + Player Arrow + Floor Ring)
-
-Using `FFmpeg` and `OpenCV + Pillow`:
-1. Cut key plays (`10–15 clips`, 12–18 seconds each) covering baskets, assists, key rebounds/defense, and 2–3 constructive areas to improve (`MEJORAR`).
-2. Burn non-overlapping TV-style coaching banners, pulsing downward `#XX` arrows, and glowing floor ellipses around the player(s)' sneakers.
-3. Render a single 4-panel preview JPG (`preview_clips_annotated.jpg`) to verify alignment, and concatenate all clips into `Resumen_Anotado.mp4`.
-
----
-
-## Phase 6: Interactive Coaching Dashboard (`FastAPI` or `generative_ui`)
-
-Serve the interactive dashboard with Player Selector (`Todos`, `#10`, etc.), KPI strip, frame-by-frame audit, YouTube timestamp jump buttons, and HTML5 MP4 playback/download.
+Use the service's own `dashboard_url`, `preview_url` and `clip_url` when available. Share manual artifacts separately and only if actually produced.

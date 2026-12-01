@@ -1,0 +1,210 @@
+"""Scoring adjudication with known source frames and simulated vision providers."""
+
+import base64
+import io
+import json
+import re
+
+import cv2
+import httpx
+import numpy as np
+import pytest
+from PIL import Image
+
+from app import pipeline
+from app.config import Settings
+from app.models import AnalyzeGameRequest, PeriodRange, PlayerProfile
+
+
+@pytest.fixture
+def game(tmp_path):
+    path = tmp_path / "period.mp4"
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 7.5, (128, 72))
+    try:
+        assert writer.isOpened()
+        for i in range(225):
+            bits = np.array([255 if i & (1 << bit) else 0 for bit in range(8)], dtype=np.uint8)
+            writer.write(np.broadcast_to(bits.repeat(16)[None, :, None], (72, 128, 3)).copy())
+    finally:
+        writer.release()
+    return {"label": "P1", "path": path, "yt_offset": 90.4}
+
+
+def _run(game, directory, provider="gemini"):
+    settings = Settings(
+        gemini_api_key="test", gemini_scan_model="scan", gemini_audit_model="audit",
+        host="localhost", port=8080, public_base_url="http://localhost", data_dir=directory,
+        ffmpeg_bin="ffmpeg", vision_provider=provider, kimi_api_key="test",
+    )
+    request = AnalyzeGameRequest(source="game.mp4", players=[
+        PlayerProfile(number=n, name=f"Jugador {n}") for n in ("7", "10")
+    ], periods=[PeriodRange(label="P1", start_sec=92, end_sec=120)])
+    sheets = pipeline.build_storyboards([game], directory, lambda *_: None)
+    return pipeline._audit_with_gemini(settings, request, [game], sheets, directory, lambda *_: None)
+
+
+def _indices(image):
+    assert image.format == "JPEG" and image.width == 2560
+    result = []
+    for y in range(0, image.height, 384):
+        for x in range(0, image.width, 640):
+            # Every occupied tile has a frame/time label above its full-court image.
+            if image.crop((x, y, x + 250, y + 24)).getextrema()[0][1] < 180:
+                continue
+            result.append(sum(1 << bit for bit in range(8)
+                              if image.getpixel((x + 40 + bit * 80, y + 150))[0] > 128))
+    assert result == list(range(result[0], result[-1] + 1))
+    return result
+
+
+@pytest.mark.parametrize("provider", ["gemini", "kimi"])
+def test_wire_jpegs_locate_rejected_increment_and_extend_clip(
+    provider, game, tmp_path, monkeypatch,
+):
+    calls = []
+
+    def post(url, **kwargs):
+        body = kwargs["json"]
+        if provider == "kimi":
+            parts = body["messages"][0]["content"]
+            payloads = [p["image_url"]["url"].split(",")[1] for p in parts[1:]]
+        else:
+            parts = body["contents"][0]["parts"]
+            payloads = [p["inlineData"]["data"] for p in parts[1:]]
+        prompt = parts[0]["text"]
+        if "storyboard contact sheets" in prompt:
+            output = {"scoreboard_increments_yt_sec": [110], "notable_hustle_yt_sec": [110]}
+        elif "Locate the action" in prompt:
+            calls.append("locate")
+            output = dict(include_clip=False, title="#7 marca tras pase de #10", coach_tip="Gran asistencia de #10",
+                          category="MEJORAR", scorer_number="7", assist_number="10")
+            if calls.count("locate") == 2:
+                output.update(pass_yt_sec=93.1, release_yt_sec=95, make_yt_sec=95.9)
+            output["keyframes"] = [dict(t_sec=1, player_number=n, x_px=500, head_y=240, feet_y=400)
+                                   for n in ("7", "10")]
+        else:
+            calls.append("verify")
+            groups = []
+            for encoded in payloads:
+                with Image.open(io.BytesIO(base64.b64decode(encoded))) as im:
+                    groups.append(_indices(im))
+            numbers = [i for group in groups for i in group]
+            assert numbers == sorted(set(numbers))
+            assert all(92 <= 90.4 + i / 7.5 < 120 for i in numbers)
+            if calls.count("verify") == 1:
+                assert min(numbers) >= 57  # Original overview starts at YT 98s.
+                output = dict(basket_points=0, search_direction="earlier")
+            else:
+                assert {20, 34, 41} <= set(numbers)
+                assert max(numbers) > 100  # First-pass evidence is still attached.
+                output = dict(make_frame=41, basket_points=2, release_frame=34, pass_frame=20,
+                              pass_leads_to_made_shot=True, search_direction="earlier")
+                if provider == "gemini":
+                    output.update(assist_number="10", passer_identity_frame=20,
+                                  scorer_number="7", scorer_identity_frame=500)  # Not sent.
+                else:
+                    output.update(scorer_number="7", scorer_identity_frame=34,
+                                  assist_number="10", passer_identity_frame=110)  # Different burst.
+        text = json.dumps(output)
+        reply = ({"choices": [{"message": {"content": text}}]} if provider == "kimi" else
+                 {"candidates": [{"content": {"parts": [{"text": text}]}}]})
+        return httpx.Response(200, json=reply, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(pipeline.httpx, "post", post)
+    plays, stats, notes = _run(game, tmp_path, provider)
+    assert calls == ["locate", "verify", "locate", "verify"]
+    play, = plays
+    assert play.yt_sec == 95 and any("F41" in n for n in notes)
+    # Earlier evidence starts the clip; the original window and its 3s post-roll remain.
+    first = 20 if provider == "gemini" else 34
+    assert play.clip_start_sec == pytest.approx(first / 7.5)
+    assert play.clip_duration_sec + play.clip_start_sec + 90.4 == pytest.approx(113)
+    assert any(k.t_sec == pytest.approx(99 - 90.4 - first / 7.5) for k in play.keyframes)
+    if provider == "gemini":
+        assert (play.category, play.scorer_number, play.assist_number) == ("ASISTENCIA", None, "10")
+        assert "#7" not in play.title + play.coach_tip
+        assert [(s.points, s.assists) for s in stats] == [(0, 0), (0, 1)]
+    else:
+        assert (play.category, play.scorer_number, play.assist_number) == ("DOBLE", "7", None)
+        assert "#10" not in play.title + play.coach_tip
+        assert [(s.points, s.assists) for s in stats] == [(2, 0), (0, 0)]
+
+
+def test_same_make_merges_compatible_roles_but_keeps_distinct_baskets_and_defense(game, tmp_path, monkeypatch):
+    verified = []
+
+    def vision(settings, stage, prompt, images):
+        if stage == "scan":
+            return {"scoreboard_increments_yt_sec": [104, 105], "notable_hustle_yt_sec": [110, 119]}
+        if "Locate the action" in prompt:
+            sec = int(re.search(r"around YT (\d+)s", prompt)[1])
+            if sec == 119:
+                return dict(include_clip=True, category="DEFENSA", title="Buen cierre", player_numbers=["7"])
+            t = 103 if sec < 110 else 109
+            return dict(include_clip=False, possible_scoring=True, pass_yt_sec=t - 2,
+                        release_yt_sec=t - 1, make_yt_sec=t)
+        sec = int(re.search(r"candidate YT (\d+)s", prompt)[1])
+        verified.append(sec)
+        if sec == 104:
+            return dict(make_frame=95, basket_points=2, scorer_number="7",
+                        release_frame=87, scorer_identity_frame=87)
+        if sec == 105:
+            return dict(make_frame=95, basket_points=2, assist_number="10", pass_frame=80,
+                        passer_identity_frame=80, pass_leads_to_made_shot=True)
+        return dict(make_frame=140, basket_points=1, scorer_number="7",
+                    release_frame=132, scorer_identity_frame=132)
+
+    monkeypatch.setattr(pipeline, "_vision_generate_json", vision)
+    plays, stats, _ = _run(game, tmp_path)
+    assert sorted(verified) == [104, 105, 110]
+    assert [(p.category, p.scorer_number, p.assist_number) for p in plays] == [
+        ("DOBLE", "7", "10"), ("TIRO_LIBRE", "7", None), ("DEFENSA", None, None),
+    ]
+    assert plays[-1].clip_start_sec + plays[-1].clip_duration_sec == pytest.approx(120 - 90.4)
+    assert [(s.points, s.assists, s.steals_blocks) for s in stats] == [(3, 0, 1), (0, 1, 0)]
+
+
+@pytest.mark.parametrize("second_make", [72, 71])
+def test_second_search_preserves_first_role_and_cannot_join_different_makes(
+    game, tmp_path, monkeypatch, second_make,
+):
+    verifications = 0
+
+    def vision(settings, stage, prompt, images):
+        nonlocal verifications
+        if stage == "scan":
+            return {"scoreboard_increments_yt_sec": [110]}
+        if "Locate the action" in prompt:
+            if verifications:
+                return dict(include_clip=False, pass_yt_sec=97)
+            return dict(include_clip=False, release_yt_sec=99, make_yt_sec=100)
+        verifications += 1
+        if verifications == 1:
+            # The first response cites an unsent pass. Expansion cannot retroactively validate it.
+            return dict(make_frame=72, basket_points=2, scorer_number="7", release_frame=65,
+                        scorer_identity_frame=65, pass_frame=50, passer_identity_frame=50,
+                        assist_number="10", pass_leads_to_made_shot=True, search_direction="earlier")
+        return dict(make_frame=second_make, basket_points=2, pass_frame=50, passer_identity_frame=50,
+                    assist_number="10", pass_leads_to_made_shot=True)
+
+    monkeypatch.setattr(pipeline, "_vision_generate_json", vision)
+    plays, stats, _ = _run(game, tmp_path)
+    assert verifications == 2 and len(plays) == 1
+    assert plays[0].scorer_number == "7" and stats[0].points == 2
+    assert stats[1].assists == (1 if second_make == 72 else 0)
+
+
+@pytest.mark.parametrize("failure", ["transport", "bad-response"])
+def test_verification_errors_are_not_missing_visual_evidence(game, tmp_path, monkeypatch, failure):
+    def vision(settings, stage, prompt, images):
+        if stage == "scan":
+            return {"scoreboard_increments_yt_sec": [101]}
+        if "Locate the action" in prompt:
+            return {"include_clip": False}
+        if failure == "transport":
+            raise RuntimeError("timeout proveedor")
+        return {"error": "failed"}
+
+    monkeypatch.setattr(pipeline, "_vision_generate_json", vision)
+    with pytest.raises(RuntimeError, match="timeout proveedor|Respuesta de verificación visual no válida"):
+        _run(game, tmp_path)
