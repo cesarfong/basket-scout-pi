@@ -866,8 +866,16 @@ def _render_progress_page(job: JobState, prefix: str, csrf: str, nonce: str) -> 
             'document.getElementById("cancelBtn").addEventListener("click", async (e) => {\n'
             "  e.target.disabled = true;\n"
             '  e.target.textContent = "Deteniendo...";\n'
-            '  await webFetch("/web/games/" + encodeURIComponent(JOB_ID) + "/cancel", {method: "POST"});\n'
-            "  location.reload();\n"
+            "  try {\n"
+            '    const res = await webFetch("/web/games/" + encodeURIComponent(JOB_ID) + "/cancel", {method: "POST"});\n'
+            "    if (res.ok) { location.reload(); return; }\n"
+            "    const data = await res.json().catch(() => ({}));\n"
+            '    alert(data.detail || "No se pudo cancelar el análisis.");\n'
+            "  } catch (error) {\n"
+            '    alert("No hay conexión con el servidor de Basket Scout.");\n'
+            "  }\n"
+            "  e.target.disabled = false;\n"
+            '  e.target.textContent = "Detener análisis";\n'
             "});\n"
             "setTimeout(() => location.reload(), 4000);"
         )
