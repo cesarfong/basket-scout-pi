@@ -1,9 +1,6 @@
 """
-Basket Scout — Reference Pipeline Template (OS-Agnostic)
-1. Parallel 24-thread HLS segment downloader for YouTube basketball game periods
-2. 3-second storyboard contact sheet generator
-3. 2.5x zoom offensive-rim frame sequence extractor for 100% accurate scoring/assist audits
-4. MP4 clip cutter + TV-style coaching banner, #XX tracking arrow & floor ring renderer
+Basket Scout — Standalone HLS download example for YouTube basketball game periods.
+Developer reference only; the Basket Scout skill uses the MCP service, not this script.
 """
 
 from __future__ import annotations

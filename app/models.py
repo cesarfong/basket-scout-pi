@@ -105,7 +105,7 @@ class PlayEvent(BaseModel):
     period: str
     yt_sec: int
     yt_timestamp: str
-    category: Literal["DOBLE", "TRIPLE", "ASISTENCIA", "REBOTE", "DEFENSA", "MEJORAR"]
+    category: Literal["TIRO_LIBRE", "DOBLE", "TRIPLE", "ASISTENCIA", "REBOTE", "DEFENSA", "MEJORAR"]
     player_numbers: list[str]
     title: str
     coach_tip: str
@@ -155,6 +155,7 @@ class GameSummary(BaseModel):
     plays: list[PlayEvent] = Field(default_factory=list)
     scoring_audit_notes: list[str] = Field(default_factory=list)
     master_video_filename: str | None = None
+    preview_filename: str | None = None
 
 
 class JobState(BaseModel):

@@ -35,6 +35,10 @@ Sustituye el host por el de tu Funnel. El prefijo `/basket-scout` forma parte de
 
 Para analizar YouTube, Basket Scout prefiere video HLS de **1080p** y usa **720p** si no hay una pista de 1080p. El progreso de descarga indica la resolución elegida; también queda en el campo `height` del JSON junto al MP4 en `DATA_DIR/cache/youtube/`. Al reanalizar por primera vez tras esta actualización, se reemplaza la caché antigua de ese período sin tener que borrarla. El escaneo usa miniaturas de 480×270 cada tres segundos; el resumen anotado de YouTube sigue en 720p.
 
+Al pedir un período se descargan los segmentos que se solapan con `[inicio, fin)`. Por ejemplo, si los segmentos duran cinco segundos, pedir del segundo 5 al 10 no descarga los segmentos 0–5 ni 10–15. Si un límite cae dentro de un segmento, se conserva entero y se usa su inicio real para calcular los tiempos de YouTube.
+
+Para acreditar puntos y asistencias, el mosaico de 12 segundos solo sirve para localizar la jugada. El análisis revisa fotogramas consecutivos del video original en torno al pase, al lanzamiento y a la canasta. Si no se distingue quién tiró, no se suman puntos a ningún jugador; una asistencia visible se puede acreditar por separado. Los rebotes y las jugadas defensivas sin indicios de canasta no requieren esa segunda revisión.
+
 ### En Windows (PowerShell)
 ```powershell
 python -m venv .venv
@@ -77,12 +81,16 @@ Rotar emite una nueva llave con los permisos indicados e invalida la anterior. R
 
 ## 3. Conectar por MCP (Claude Desktop / Antigravity / Gateway)
 
+El [skill de Basket Scout](skills/basket-scout/SKILL.md) usa primero el servicio MCP: la app analiza el video y genera los clips, y el asistente explica el resultado. La [especificación](SPEC.md) describe el proceso automático.
+
+Si el código falla, el asistente **resuelve manualmente la parte pendiente** con el material disponible. Por ejemplo, si falló la exportación de un clip, usa los tiempos ya verificados sin volver a contar las canastas. Entrega el resultado como manual, sin alterar el trabajo original. Si solo se perdió la respuesta al enviar el partido, primero comprueba si el trabajo sigue en curso para no duplicarlo.
+
 Configura MCP Streamable HTTP en `https://mi-pi.mi-tailnet.ts.net/basket-scout/mcp` (443), con `Authorization: Bearer <secreto-del-cliente>` en **cada** petición. Usa el almacenamiento de secretos del cliente/gateway que configura el encabezado, no una llave web. Si tu conector no permite enviarlo, no publiques un endpoint anónimo como alternativa. La API en `/basket-scout/api/*` exige el mismo tipo de encabezado.
 
 Tools disponibles:
 - `analyze_game`: Encola un partido de YouTube y devuelve `job_id` y, si la web está habilitada, `dashboard_url`. Para permitir MP4 locales configura `LOCAL_MEDIA_DIR` en un directorio dedicado de grabaciones, sin secretos ni permisos de escritura para clientes. Máximo un análisis activo y dos en espera, compartidos entre las tres interfaces.
 - `get_job_status`: Consulta el avance (`downloading`, `storyboards`, `auditing`, `rendering`, `completed`).
-- `get_game_summary`: Devuelve el resumen completo (puntos, asistencias, jugadas, tips) + links a los MP4 en FastAPI.
+- `get_game_summary`: Devuelve puntos, asistencias, jugadas y consejos. Si la web está habilitada, incluye los enlaces a los MP4 y, cuando existe, `preview_url`: un JPG de hasta cuatro clips ya anotados para revisar flechas y anillos. También se muestra en el dashboard. Los análisis anteriores y los partidos sin clips no necesitan una vista previa.
 - `list_games`: Lista todos los partidos procesados.
 
 ---

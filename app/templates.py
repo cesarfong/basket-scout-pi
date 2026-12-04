@@ -924,6 +924,7 @@ _DASH_JS = r"""
 const D = __DATA__;
 const S = D.summary;
 const CAT = {
+  TIRO_LIBRE: ["rgba(56,189,248,.16)", "#38bdf8"],
   DOBLE: ["rgba(56,189,248,.16)", "#38bdf8"],
   TRIPLE: ["rgba(255,210,60,.16)", "#ffd23c"],
   ASISTENCIA: ["rgba(167,139,250,.18)", "#c4b5fd"],
@@ -938,7 +939,8 @@ let selPlayer = "ALL", selCat = "ALL", currentId = null;
 
 function catOk(p) {
   if (selCat === "ALL") return true;
-  if (selCat === "PTS") return p.category === "DOBLE" || p.category === "TRIPLE";
+  if (selCat === "PTS") return ["TIRO_LIBRE", "DOBLE", "TRIPLE"].includes(p.category);
+  if (selCat === "ASISTENCIA") return p.category === selCat || p.is_assist === true || !!p.assist_number;
   return p.category === selCat;
 }
 function filteredPlays() {
@@ -972,7 +974,7 @@ function renderPlays() {
     const c = CAT[p.category] || CAT.DOBLE;
     return `<button type="button" class="play" data-play="${esc(p.play_id)}" aria-current="${p.play_id === currentId}">
       <span style="display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%">
-        <span class="pill" style="background:${c[0]};color:${c[1]}">${esc(p.category)}</span>
+        <span class="pill" style="background:${c[0]};color:${c[1]}">${esc(p.category.replace("_", " "))}</span>
         <span class="small" style="color:var(--gold)">${esc(p.period)} · YT ${esc(p.yt_timestamp)}</span>
       </span>
       <span style="font-weight:600">${esc(p.title)}</span>
@@ -997,7 +999,7 @@ function showCurrent(autoplay) {
   $("nowPlaying").innerHTML = `
     <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px">
       <div style="flex-grow:1;min-width:0;display:flex;flex-direction:column;gap:4px">
-        <span><span class="pill" style="background:${c[0]};color:${c[1]}">${esc(p.category)}</span></span>
+        <span><span class="pill" style="background:${c[0]};color:${c[1]}">${esc(p.category.replace("_", " "))}</span></span>
         <strong style="font-size:16px">${esc(p.title)}</strong>
         <span class="small muted">${esc(p.period)} · YT ${esc(p.yt_timestamp)} · ${esc(playersLabel(p))}</span>
       </div>
@@ -1051,7 +1053,8 @@ renderNotes();
 """
 
 
-def render_game_dashboard(job: JobState, *, prefix: str = "", csrf: str = "", nonce: str = "") -> str:
+def render_game_dashboard(job: JobState, *, prefix: str = "", csrf: str = "", nonce: str = "",
+                          preview_path: str | None = None) -> str:
     """Render the progress page, or the interactive multi-player dashboard once completed."""
     if not job.summary:
         return _render_progress_page(job, prefix, csrf, nonce)
@@ -1061,6 +1064,15 @@ def render_game_dashboard(job: JobState, *, prefix: str = "", csrf: str = "", no
     data = {"jobId": job.job_id, "summary": summary.model_dump(), "colors": colors}
     periods = ", ".join(summary.periods_analyzed) or "todo el video"
     source = "YouTube" if summary.youtube_id else "MP4 local"
+    preview = ""
+    if preview_path:
+        src = _e(prefix + preview_path)
+        preview = (
+            '<figure class="panel stack" style="margin:0;padding:16px">'
+            '<figcaption>Vista previa de los clips anotados</figcaption>'
+            f'<a href="{src}"><img src="{src}" alt="Fotogramas de las jugadas anotadas" '
+            'loading="lazy" width="1280" height="720" style="display:block;width:100%;height:auto"></a></figure>'
+        )
     master_btn = ""
     mobile_dl = ""
     if summary.master_video_filename:
@@ -1109,6 +1121,7 @@ def render_game_dashboard(job: JobState, *, prefix: str = "", csrf: str = "", no
     </section>
   </div>
 
+  {preview}
   <div class="row" style="gap:18px;align-items:stretch">
     <div id="profiles" class="row" style="gap:18px;flex:999 1 580px;min-width:0;align-items:stretch"></div>
     <section id="notesBox" class="panel stack side-col" style="background:var(--inner);border-style:dashed">
