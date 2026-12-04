@@ -6,10 +6,13 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from app.auth import require_scope
+from app.config import Settings
 from app.jobs import JobCapacityError, JobManager, JobSourceError
+from app.media import preview_url_path
 from app.models import (
     AnalyzeGameRequest,
     JobStage,
+    JobState,
     PeriodRange,
     PlayerProfile,
     default_sample_player,
@@ -101,7 +104,7 @@ def create_mcp_server(job_manager: JobManager) -> MCPServer:
         if state.error:
             payload["error"] = state.error
         if state.stage == JobStage.COMPLETED and state.summary:
-            payload["summary"] = _compact_summary_dict(state.summary, cfg.web_base_url, state.job_id)
+            payload["summary"] = _compact_summary_dict(state, cfg)
         return payload
 
     @mcp.tool()
@@ -118,9 +121,7 @@ def create_mcp_server(job_manager: JobManager) -> MCPServer:
                 "progress_pct": state.progress_pct,
                 "message": state.message,
             }
-        return _compact_summary_dict(
-            state.summary, cfg.web_base_url, state.job_id
-        )
+        return _compact_summary_dict(state, cfg)
 
     @mcp.tool()
     def list_games() -> list[dict]:
@@ -143,18 +144,22 @@ def create_mcp_server(job_manager: JobManager) -> MCPServer:
     return mcp
 
 
-def _compact_summary_dict(summary, base_url: str | None, job_id: str) -> dict:
-    """Serialize summary with direct FastAPI video URLs for browser playback."""
+def _compact_summary_dict(state: JobState, cfg: Settings) -> dict:
+    """Serialize a completed summary with links to browser media on the configured host."""
+    summary = state.summary
+    assert summary is not None
     data = summary.model_dump()
+    base_url = cfg.web_base_url.rstrip("/")
     if not base_url:
         return data
+    job_id = state.job_id
     data.update(_dashboard_link(base_url, job_id))
+    if preview := preview_url_path(cfg.data_dir, state):
+        data["preview_url"] = base_url + preview
     if summary.master_video_filename:
         data["master_video_url"] = (
             f"{base_url}/media/{job_id}/{summary.master_video_filename}"
         )
-    if summary.preview_filename:
-        data["preview_url"] = f"{base_url}/media/{job_id}/{summary.preview_filename}"
     for play in data.get("plays", []):
         if play.get("clip_filename"):
             play["clip_url"] = f"{base_url}/media/{job_id}/{play['clip_filename']}"

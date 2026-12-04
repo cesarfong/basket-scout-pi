@@ -114,6 +114,7 @@ def test_mcp_links(tmp_path, monkeypatch, web_url):
         details = _payload(client, reader, "get_game_summary", {"job_id": "demo"})
         listed_job = _payload(client, reader, "list_games", {})
         assert details == status["summary"]
+        assert "preview_url" not in details
         for item in (submitted, listed_job, status, details):
             if web_url:
                 assert item["dashboard_url"] == f"{web_url}/games/demo"
@@ -125,6 +126,21 @@ def test_mcp_links(tmp_path, monkeypatch, web_url):
         else:
             assert "master_video_url" not in details
             assert "clip_url" not in details["plays"][0]
+
+        filename = "preview_clips_annotated.jpg"
+        state.summary.preview_filename = filename
+        manager.save_job(state)
+        assert "preview_url" not in _payload(client, reader, "get_game_summary", {"job_id": "demo"})
+        folder = tmp_path / "jobs" / "demo" / "clips_annotated"
+        folder.mkdir()
+        (folder / filename).write_bytes(b"preview")
+        status = _payload(client, reader, "get_job_status", {"job_id": "demo"})
+        details = _payload(client, reader, "get_game_summary", {"job_id": "demo"})
+        assert details == status["summary"]
+        if web_url:
+            assert details["preview_url"] == f"{web_url}/media/demo/{filename}"
+        else:
+            assert "preview_url" not in details
 
 
 def test_mcp_submission_errors(tmp_path, monkeypatch):

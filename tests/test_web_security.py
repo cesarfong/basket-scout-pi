@@ -171,6 +171,45 @@ def test_media_range_rotation_and_revocation(site):
     assert client.get("/").status_code == 303
 
 
+def test_preview_dashboard_and_protected_media(site):
+    from PIL import Image
+
+    client, auth, manager = site
+    filename = "preview_clips_annotated.jpg"
+    folder = manager.settings.data_dir / "jobs" / "demo" / "clips_annotated"
+    folder.mkdir(parents=True)
+    Image.new("RGB", (4, 4), "green").save(folder / filename)
+    for other in ("other.jpg", "preview_clips_annotated.jpeg", "preview_clips_annotated.png"):
+        (folder / other).write_bytes(b"not published")
+    req = AnalyzeGameRequest(source="https://youtu.be/abcdef01234")
+    job = JobState(job_id="demo", title=req.title, source=req.source, request=req, stage=JobStage.COMPLETED,
+                   summary=GameSummary(game_id="demo", title=req.title, source=req.source))
+    manager.get_job.return_value = job
+    url = f"{PREFIX}/media/demo/{filename}"
+    for method in ("GET", "HEAD"):
+        assert client.request(method, url).status_code == 401
+    assert _login(client, auth.issue("viewer", "web", {"read"})).status_code == 303
+    assert f'src="{url}"' not in client.get(PREFIX + "/games/demo").text  # old job
+    job.summary.preview_filename = filename
+    assert f'src="{url}"' in client.get(PREFIX + "/games/demo").text
+    jpeg = (folder / filename).read_bytes()
+    for method in ("GET", "HEAD"):
+        response = client.request(method, url)
+        assert response.status_code == 200 and response.headers["content-type"] == "image/jpeg"
+        assert response.headers["content-length"] == str(len(jpeg))
+        assert response.content == (jpeg if method == "GET" else b"")
+    for other in ("other.jpg", "preview_clips_annotated.jpeg", "preview_clips_annotated.png",
+                  filename.upper(), "..%5C" + filename):
+        assert client.get(f"{PREFIX}/media/demo/{other}").status_code == 404
+    assert client.head(url, headers={"Host": "machine.test"}).status_code == 404
+    job.summary.preview_filename = "other.jpg"
+    assert 'alt="Fotogramas de las jugadas anotadas"' not in client.get(PREFIX + "/games/demo").text
+    job.summary.preview_filename = filename
+    (folder / filename).unlink()
+    assert client.get(url).status_code == 404
+    assert f'src="{url}"' not in client.get(PREFIX + "/games/demo").text
+
+
 def test_dynamic_html_and_internal_links(site):
     client, auth, manager = site
     key = auth.issue("rita", "web", {"read"})
@@ -194,37 +233,3 @@ def test_dynamic_html_and_internal_links(site):
     page = client.get(PREFIX + "/games/demo")
     assert marker not in page.text and r"\u003cb" in page.text and "&lt;b" in page.text
     assert f'href="{PREFIX}/media/demo/Final%201.mp4?download=1"' in page.text
-
-
-def test_alignment_preview_and_candidate_audit_on_dashboard(site):
-    from app.models import CandidateAudit
-    from app.pipeline import PREVIEW_FILENAME
-
-    client, auth, manager = site
-    key = auth.issue("rita", "web", {"read"})
-    folder = manager.settings.data_dir / "jobs" / "demo" / "clips_annotated"
-    folder.mkdir(parents=True)
-    (folder / PREVIEW_FILENAME).write_bytes(b"\xff\xd8jpeg")
-    (folder / "other.jpg").write_bytes(b"\xff\xd8jpeg")
-    req = AnalyzeGameRequest(source="https://youtu.be/abcdef01234")
-    job = JobState(job_id="demo", title="t", source=req.source, request=req, stage=JobStage.COMPLETED)
-    marker = '<b title="A&B">'
-    job.summary = GameSummary(
-        game_id="demo", title="t", source=req.source, preview_filename=PREVIEW_FILENAME,
-        candidate_audit=[CandidateAudit(period="P1", yt_sec=70, yt_timestamp="01:10",
-                                        origin="MARCADOR", basket_points=2, scorer_number=marker)],
-    )
-    manager.get_job.return_value = job
-    assert _login(client, key).status_code == 303
-
-    r = client.get(f"{PREFIX}/media/demo/{PREVIEW_FILENAME}")
-    assert (r.status_code, r.headers["content-type"]) == (200, "image/jpeg")
-    assert client.get(PREFIX + "/media/demo/other.jpg").status_code == 404
-
-    page = client.get(PREFIX + "/games/demo")
-    assert f'src="{PREFIX}/media/demo/{PREVIEW_FILENAME}"' in page.text
-    assert 'id="auditRows"' in page.text
-    assert marker not in page.text and r"<b" in page.text
-
-    job.summary = job.summary.model_copy(update={"preview_filename": None})
-    assert "Verificación de flechas" not in client.get(PREFIX + "/games/demo").text

@@ -1,6 +1,6 @@
 # SPEC — Arquitectura Anti-Alucinación de Basket Scout
 
-Este documento especifica el diseño técnico de **Basket Scout** para analizar partidos de básquet juvenil/amateur eliminando las alucinaciones típicas de los modelos de video estándar.
+**Basket Scout** analiza partidos de básquet juvenil/amateur y verifica las atribuciones con evidencia del video. La app es la vía principal; el [skill de Basket Scout](skills/basket-scout/SKILL.md) consulta el servicio por MCP y solo asume trabajo manual si un fallo técnico impide entregar el resultado.
 
 ---
 
@@ -20,10 +20,10 @@ Cuando se sube un período completo (10–15 min) a un LLM web convencional, ocu
 | Principio | Implementación en `basket-scout-pi` |
 |---|---|
 | **Identidad visual compuesta** | Cada jugador en `PlayerProfile` combina `number` + `uniform` + `shoes` (clave en cámara abierta) + `socks` + `arrow_color`. |
-| **Detección anclada al marcador** | Nunca se "adivinan" canastas por movimiento: primero se detecta cada incremento real del marcador (`+1`, `+2`, `+3`) en los storyboards. |
-| **Zoom 2.5x sobre el aro ofensivo** | Para cada incremento del marcador, se recorta el 65 % del ancho hacia el aro atacado (`LEFT` o `RIGHT`) generando una grilla `3x3` de 9 frames (~8 s). |
-| **Regla estricta Puntos vs. Asistencias** | Solo se cuentan puntos directos si el zoom 2.5x muestra al jugador rastreado soltando el balón que entra al aro; si pasa al anotador, se registra como `ASISTENCIA`. |
-| **Separación de modelos (Dual-Model)** | `GEMINI_SCAN_MODEL` (`gemini-3.8-flash`) escanea storyboards de bajo costo; `GEMINI_AUDIT_MODEL` (`gemini-4-carbon`) audita las grillas con zoom 2.5x. |
+| **Detección de jugadas candidatas** | El escaneo señala cambios de marcador, posibles canastas y acciones de los jugadores seguidos. Una señal localiza una jugada; no demuestra quién anotó. |
+| **Localización sobre el aro ofensivo** | Para cada candidata se recorta el 65 % del ancho hacia el aro atacado (`LEFT` o `RIGHT`) y se generan 12 muestras en una grilla `4x3` (12 s). |
+| **Puntos y asistencias por separado** | La atribución requiere fotogramas consecutivos del pase o lanzamiento y de la canasta. Si no se puede identificar un rol, no se acredita ese rol. |
+| **Separación de escaneo y auditoría** | El modelo de escaneo busca jugadas en los storyboards. El de auditoría localiza la acción en el mosaico y verifica las posibles anotaciones en fotogramas consecutivos. |
 | **Cero imágenes/videos en el chat MCP** | Las tools MCP (`get_job_status`, `get_game_summary`) devuelven únicamente texto/JSON estructurado y la URL de FastAPI para reproducir los MP4 en navegador. |
 
 ---
@@ -36,7 +36,7 @@ Cuando se sube un período completo (10–15 min) a un LLM web convencional, ocu
 
 ### Fase 2 — Descarga Paralela HLS (Sin Throttling)
 - YouTube limita descargas progresivas/DASH (`format 136`/`137`) tras ~20 MB.
-- El pipeline prioriza video HLS de YouTube a 1080p y usa 720p si no hay 1080p. Selecciona el audio original por separado, descarga los segmentos en paralelo y remuxea con `ffmpeg -c copy` manteniendo el offset exacto de YouTube (`yt_offset`). Los períodos guardados con la política antigua de 720p se descargan de nuevo una vez.
+- El pipeline prioriza video HLS a 1080p y usa 720p si no hay 1080p. Selecciona el audio por separado y descarga en paralelo los segmentos que se solapan con `[inicio, fin)`. Remuxea con `ffmpeg -c copy` conservando el inicio del primer segmento de video (`yt_offset`). Si la caché no usa las políticas actuales de calidad, audio e intervalo, ese período se vuelve a descargar cuando se solicita.
 
 ### Fase 3 — Storyboards de 3 Segundos (`GEMINI_SCAN_MODEL`)
 - `OpenCV` extrae 1 frame cada `3.0 s`. Se guarda una hoja `4x5` a la vez: 20 miniaturas de `480x270` por hoja de `1920x1350`, rotuladas con `YT MM:SS | +MM:SS`.
@@ -45,25 +45,34 @@ Cuando se sube un período completo (10–15 min) a un LLM web convencional, ocu
   - `scoreboard_increments_yt_sec`: segundos exactos donde sube el marcador del club.
   - `notable_hustle_yt_sec`: jugadas clave de rebote, defensa o errores corregibles.
 
-### Fase 4 — Auditoría Frame-a-Frame con Zoom 2.5x (`GEMINI_AUDIT_MODEL`)
-- Para cada segundo candidato se genera una grilla `4x3` (`1920x810`) con los 12 s previos sobre la mitad ofensiva correspondiente (recorte del 65% del ancho, cada cuadro de `480x270`). Cada cuadro lleva su número (`0`–`11`) y su `YT MM:SS`.
-- `GEMINI_AUDIT_MODEL` evalúa los 12 cuadros junto al roster multi-jugador y devuelve:
-  - Categoría (`DOBLE`, `TRIPLE`, `ASISTENCIA`, `REBOTE`, `DEFENSA`, `MEJORAR`).
-  - `player_numbers` involucrados, `basket_points`, `scorer_number`, `assist_number`, `title`, `coach_tip` y `keyframes`.
-  - Los `keyframes` vienen en el espacio de la grilla: `tile_idx` y `x`, `head_y`, `feet_y` en píxeles dentro de ese cuadro de `480x270`. El código los convierte a tiempo del clip (`t_sec = tile_idx × span / 11`) y a un marco de referencia de `1280x720` del video completo (`x = x0 + x·crop_w/480`, `y = y·alto/270`). Se descartan los keyframes incompletos, fuera de la grilla o de jugadores no seguidos; nunca se inventa una posición por defecto.
-- Todos los candidatos revisados quedan en `summary.candidate_audit` (período, `YT`, origen `MARCADOR`/`JUGADA`, puntos, anotador, asistente, si se convirtió en clip), también las canastas de compañeros que no generan clip.
+### Fase 4 — Localización y verificación
+- La grilla `4x3` (`1920x810`) localiza la acción en los 12 segundos anteriores. Un incremento del marcador o una posible canasta/asistencia requiere revisar secuencias consecutivas al FPS de la fuente; para jugadas no anotadoras basta con la grilla. Si el marcador es tardío se puede ampliar la búsqueda una vez dentro del período.
+- Se verifican por separado el tirador que suelta el balón que entra y el autor del pase que conduce a la canasta. Un rol dudoso queda sin atribuir aunque solo haya un jugador seguido. La jugada conserva su categoría, jugadores, título, consejo y coordenadas para las anotaciones.
 
 ### Fase 5 — Corte, Anotación Visual y Master MP4
-- `FFmpeg` corta cada jugada (12 s por defecto). Para YouTube se conserva la fuente de mayor calidad para el análisis y se dibujan las anotaciones en la salida de 720p.
+- `FFmpeg` corta cada jugada conservando la ventana auditada y tres segundos posteriores, dentro del material disponible. Para YouTube se conserva la fuente de mayor calidad para el análisis y se dibujan las anotaciones en la salida de 720p.
 - `OpenCV + Pillow` dibuja por frame:
   - Banner superior estilo TV sin solapamientos (badge de categoría, título, tip `Entrenador:`, período y `YT MM:SS`).
-  - Flecha pulsante con dorsal (`#XX`) y elipse en el piso interpolada linealmente entre keyframes para cada jugador presente en la jugada; las coordenadas de referencia (`1280x720`) se escalan al tamaño real del clip.
+  - Flecha pulsante con dorsal (`#XX`) y elipse en el piso interpolada linealmente entre keyframes para cada jugador presente en la jugada.
 - Se codifica con `libx264` + audio original `aac` y se concatena `Resumen_Anotado.mp4`.
-- `preview_alineacion.jpg`: hasta 4 cuadros (2x2) de los clips anotados en el keyframe central de cada jugada, para verificar a simple vista que la flecha cae sobre el jugador. Se muestra en el dashboard (`summary.preview_filename`) y el MCP entrega `preview_url`.
+- Una hoja `preview_clips_annotated.jpg` reúne fotogramas de hasta cuatro clips terminados para revisar sus anotaciones. Aparece en el dashboard y como enlace en el resumen MCP si la web está habilitada; no se genera sin clips.
 
 ### Fase 6 — Entrega Desacoplada (MCP + FastAPI)
 - **FastAPI (`/games/{job_id}`):** Dashboard interactivo con selector multi-jugador (`Todos`, `#10 ...`), KPIs, reproductor HTML5 con soporte de seeking (`FileResponse`) y descarga directa de MP4.
-- **Historial persistente:** Todo se guarda en `data/jobs/<job_id>/status.json` mostrando título, club y jugadores analizados (`/` y tool `list_games`).
+- **Historial persistente:** El estado y el resumen automático se guardan en `data/jobs/<job_id>/status.json`. Los clips y la vista previa son archivos separados.
+
+### Recuperación manual por el skill
+
+El skill no ejecuta un análisis en paralelo. Si se pierde la respuesta de `analyze_game`, comprueba el `job_id` con `get_job_status` o busca el partido con `list_games` antes de asumir que falló. Un trabajo en cola o en curso, una cola llena, un acceso denegado o una cancelación no activan la recuperación manual.
+
+Si el servicio no está disponible antes del envío o un trabajo falla y no puede terminar, el skill reutiliza lo ya verificado y completa **solo la parte pendiente** con material autorizado. Si falta la grabación, el intervalo o el resumen necesario, pide ese insumo concreto.
+
+| Si falló… | Qué hace el skill |
+|---|---|
+| La auditoría visual | Revisa los períodos solicitados y registra los tiempos y la evidencia. Aplica la misma regla de atribución que la app: verifica tirador y pasador por separado en fotogramas consecutivos, deja sin atribuir los roles dudosos y cuenta cada canasta una sola vez. |
+| La exportación de medios | Usa los tiempos verificados para producir solo el clip, resumen de video o JPG faltante. Comprueba que se pueda abrir y que las marcas correspondan al jugador. Si no puede exportarlo, entrega los tiempos útiles, no un enlace ficticio. |
+
+El skill entrega el resultado como **manual** o **manual parcial**, indicando qué pudo revisar y qué quedó pendiente. No sobrescribe el resultado automático, no marca el trabajo como completado en MCP ni lanza uno de reemplazo sin confirmación del usuario.
 
 ---
 

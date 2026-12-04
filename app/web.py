@@ -18,8 +18,8 @@ from app import operations
 from app.auth import Credentials, Principal
 from app.config import Settings
 from app.jobs import JobManager
+from app.media import PREVIEW_FILENAME, WEB_JOB_ID, annotated_media_path, preview_url_path
 from app.models import AnalyzeGameRequest
-from app.pipeline import PREVIEW_FILENAME
 from app.templates import render_game_dashboard, render_home_page, render_login
 
 
@@ -48,7 +48,7 @@ def _matches(expected: str, supplied: str) -> bool:
 
 
 def _job_id(value: str) -> str:
-    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", value):
+    if not WEB_JOB_ID.fullmatch(value):
         raise HTTPException(404)
     return value
 
@@ -153,20 +153,15 @@ def register_web(app: FastAPI, cfg: Settings, manager: JobManager, auth: Credent
         job = manager.get_job(_job_id(job_id))
         if not job:
             raise HTTPException(404)
-        return render_game_dashboard(job, **page_options(request))
+        return render_game_dashboard(job, preview_path=preview_url_path(cfg.data_dir, job),
+                                     **page_options(request))
 
     @site.api_route("/media/{job_id}/{filename}", methods=["GET", "HEAD"])
     def media(job_id: str, filename: str, download: bool = False) -> FileResponse:
-        if filename == PREVIEW_FILENAME:
-            media_type = "image/jpeg"
-        elif re.fullmatch(r"[\w -][\w .-]{0,200}\.mp4", filename, re.IGNORECASE):
-            media_type = "video/mp4"
-        else:
+        path = annotated_media_path(cfg.data_dir, job_id, filename)
+        if path is None:
             raise HTTPException(404)
-        root = cfg.data_dir.resolve() / "jobs"
-        path = root / _job_id(job_id) / "clips_annotated" / filename
-        if path.resolve() != path or not path.is_file():
-            raise HTTPException(404)
+        media_type = "image/jpeg" if filename == PREVIEW_FILENAME else "video/mp4"
         return FileResponse(path, media_type=media_type, filename=filename if download else None)
 
     @site.post("/web/games")

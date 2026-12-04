@@ -908,14 +908,6 @@ video { width:100%; aspect-ratio:16/9; border-radius:10px; background:#000; disp
 .play[aria-current=true] { background:var(--sel); border-color:var(--accent); }
 .pill { font-size:11px; font-weight:700; padding:2px 8px; border-radius:999px; }
 .mobile-dl { display:none; }
-.audit-wrap { max-height:420px; overflow:auto; }
-.audit { width:100%; border-collapse:collapse; font-size:13px; }
-.audit th { text-align:left; font-weight:600; color:var(--muted); font-size:12px; padding:6px 8px; position:sticky; top:0; background:var(--card); }
-.audit td { padding:7px 8px; border-top:1px solid var(--border); vertical-align:middle; }
-.audit tr.r-skip td { color:var(--muted); }
-.audit tr td.r-ok { color:var(--ok); font-weight:600; } .audit tr td.r-assist { color:#c4b5fd; font-weight:600; } .audit tr td.r-warn { color:#fb923c; }
-.linkbtn { background:none; border:0; padding:0; color:var(--accent); cursor:pointer; font:inherit; text-decoration:underline; }
-.preview-img { width:100%; border-radius:10px; display:block; border:1px solid var(--border); }
 @media (max-width: 640px) {
   .pchips, .cchips { flex-wrap:nowrap; overflow-x:auto; padding-bottom:4px; }
   .kpis { grid-template-columns:repeat(3, minmax(0,1fr)); gap:8px; }
@@ -932,6 +924,7 @@ _DASH_JS = r"""
 const D = __DATA__;
 const S = D.summary;
 const CAT = {
+  TIRO_LIBRE: ["rgba(56,189,248,.16)", "#38bdf8"],
   DOBLE: ["rgba(56,189,248,.16)", "#38bdf8"],
   TRIPLE: ["rgba(255,210,60,.16)", "#ffd23c"],
   ASISTENCIA: ["rgba(167,139,250,.18)", "#c4b5fd"],
@@ -946,7 +939,8 @@ let selPlayer = "ALL", selCat = "ALL", currentId = null;
 
 function catOk(p) {
   if (selCat === "ALL") return true;
-  if (selCat === "PTS") return p.category === "DOBLE" || p.category === "TRIPLE";
+  if (selCat === "PTS") return ["TIRO_LIBRE", "DOBLE", "TRIPLE"].includes(p.category);
+  if (selCat === "ASISTENCIA") return p.category === selCat || p.is_assist === true || !!p.assist_number;
   return p.category === selCat;
 }
 function filteredPlays() {
@@ -980,7 +974,7 @@ function renderPlays() {
     const c = CAT[p.category] || CAT.DOBLE;
     return `<button type="button" class="play" data-play="${esc(p.play_id)}" aria-current="${p.play_id === currentId}">
       <span style="display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%">
-        <span class="pill" style="background:${c[0]};color:${c[1]}">${esc(p.category)}</span>
+        <span class="pill" style="background:${c[0]};color:${c[1]}">${esc(p.category.replace("_", " "))}</span>
         <span class="small" style="color:var(--gold)">${esc(p.period)} · YT ${esc(p.yt_timestamp)}</span>
       </span>
       <span style="font-weight:600">${esc(p.title)}</span>
@@ -1005,7 +999,7 @@ function showCurrent(autoplay) {
   $("nowPlaying").innerHTML = `
     <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px">
       <div style="flex-grow:1;min-width:0;display:flex;flex-direction:column;gap:4px">
-        <span><span class="pill" style="background:${c[0]};color:${c[1]}">${esc(p.category)}</span></span>
+        <span><span class="pill" style="background:${c[0]};color:${c[1]}">${esc(p.category.replace("_", " "))}</span></span>
         <strong style="font-size:16px">${esc(p.title)}</strong>
         <span class="small muted">${esc(p.period)} · YT ${esc(p.yt_timestamp)} · ${esc(playersLabel(p))}</span>
       </div>
@@ -1036,48 +1030,7 @@ function renderNotes() {
   $("notesBox").classList.toggle("hidden", !notes.length);
   $("notes").innerHTML = notes.map((n) => `<li>${esc(n)}</li>`).join("");
 }
-function candidateResult(c, tracked) {
-  if (!c.basket_points) return [c.origin === "MARCADOR" ? "Sin canasta confirmada" : "Sin canasta", ""];
-  if (!c.scorer_number) return ["Anotador no verificado", "r-warn"];
-  const pts = c.basket_points + (c.basket_points === 1 ? " pt" : " pts");
-  const ast = c.assist_number ? " · asist. #" + c.assist_number : "";
-  if (tracked.has(c.scorer_number)) return ["Anotó #" + c.scorer_number + " (" + pts + ")" + ast, "r-ok"];
-  if (c.assist_number && tracked.has(c.assist_number))
-    return ["Asistió #" + c.assist_number + " → anotó #" + c.scorer_number + " (" + pts + ")", "r-assist"];
-  return ["Canasta de #" + c.scorer_number + " (" + pts + ")" + ast, ""];
-}
-function renderCandidates() {
-  const all = S.candidate_audit || [];
-  $("auditBox").classList.toggle("hidden", !all.length);
-  if (!all.length) return;
-  const tracked = new Set(selPlayer === "ALL" ? S.player_stats.map((s) => s.number) : [selPlayer]);
-  const baskets = all.filter((c) => c.basket_points > 0);
-  const n = (f) => baskets.filter(f).length;
-  const scored = n((c) => tracked.has(c.scorer_number));
-  const assisted = n((c) => !tracked.has(c.scorer_number) && tracked.has(c.assist_number));
-  const unknown = n((c) => !c.scorer_number);
-  const others = baskets.length - scored - assisted - unknown;
-  const nums = [...tracked];
-  const one = nums.length === 1;
-  const who = one ? "#" + nums[0] : "Los jugadores seguidos";
-  const plural = (k, s, p) => k + " " + (k === 1 ? s : p);
-  const rest = all.length - baskets.length;
-  $("auditSummary").textContent = `${plural(baskets.length, "canasta del equipo revisada", "canastas del equipo revisadas")}. ` +
-    `${who} ${one ? "anotó" : "anotaron"} ${scored} y ${one ? "asistió" : "asistieron"} ${assisted}; ` +
-    `${others} de compañeros` + (unknown ? `, ${unknown} sin anotador verificado` : "") + "." +
-    (rest ? ` ${plural(rest, "momento más sin canasta", "momentos más sin canasta")}.` : "");
-  $("auditRows").innerHTML = all.map((c) => {
-    const [text, cls] = candidateResult(c, tracked);
-    const yt = S.youtube_id
-      ? `<a target="_blank" rel="noopener" href="https://www.youtube.com/watch?v=${encodeURIComponent(S.youtube_id)}&t=${Number(c.yt_sec)}s">${esc(c.yt_timestamp)}</a>`
-      : esc(c.yt_timestamp);
-    const clip = c.included && c.play_id
-      ? `<button type="button" class="linkbtn" data-goto="${esc(c.play_id)}">Ver clip</button>` : '<span class="muted">Descartada</span>';
-    return `<tr class="${c.included ? "" : "r-skip"}"><td>${esc(c.period)}</td><td>${yt}</td>
-      <td>${c.origin === "MARCADOR" ? "Marcador" : "Jugada"}</td><td class="${cls}">${esc(text)}</td><td>${clip}</td></tr>`;
-  }).join("");
-}
-function renderAll() { renderChips(); renderKpis(); renderCats(); renderPlays(); renderProfiles(); renderCandidates(); }
+function renderAll() { renderChips(); renderKpis(); renderCats(); renderPlays(); renderProfiles(); }
 
 $("playerChips").addEventListener("click", (e) => {
   const b = e.target.closest("[data-player]");
@@ -1094,23 +1047,14 @@ $("plays").addEventListener("click", (e) => {
   document.querySelectorAll("#plays .play").forEach((x) => x.setAttribute("aria-current", String(x === b)));
   showCurrent(true);
 });
-$("auditRows").addEventListener("click", (e) => {
-  const b = e.target.closest("[data-goto]");
-  if (!b) return;
-  currentId = b.dataset.goto;
-  selCat = "ALL";
-  if (!filteredPlays().some((p) => p.play_id === currentId)) selPlayer = "ALL";
-  renderAll();
-  showCurrent(true);
-  $("video").scrollIntoView({behavior: "smooth", block: "center"});
-});
 $("copyLink").addEventListener("click", (e) => copyText(window.location.href, e.currentTarget));
 renderAll();
 renderNotes();
 """
 
 
-def render_game_dashboard(job: JobState, *, prefix: str = "", csrf: str = "", nonce: str = "") -> str:
+def render_game_dashboard(job: JobState, *, prefix: str = "", csrf: str = "", nonce: str = "",
+                          preview_path: str | None = None) -> str:
     """Render the progress page, or the interactive multi-player dashboard once completed."""
     if not job.summary:
         return _render_progress_page(job, prefix, csrf, nonce)
@@ -1120,6 +1064,15 @@ def render_game_dashboard(job: JobState, *, prefix: str = "", csrf: str = "", no
     data = {"jobId": job.job_id, "summary": summary.model_dump(), "colors": colors}
     periods = ", ".join(summary.periods_analyzed) or "todo el video"
     source = "YouTube" if summary.youtube_id else "MP4 local"
+    preview = ""
+    if preview_path:
+        src = _e(prefix + preview_path)
+        preview = (
+            '<figure class="panel stack" style="margin:0;padding:16px">'
+            '<figcaption>Vista previa de los clips anotados</figcaption>'
+            f'<a href="{src}"><img src="{src}" alt="Fotogramas de las jugadas anotadas" '
+            'loading="lazy" width="1280" height="720" style="display:block;width:100%;height:auto"></a></figure>'
+        )
     master_btn = ""
     mobile_dl = ""
     if summary.master_video_filename:
@@ -1129,16 +1082,6 @@ def render_game_dashboard(job: JobState, *, prefix: str = "", csrf: str = "", no
             f'<div class="mobile-dl"><a class="btn btn-primary" href="{href}">{_ICON_DOWNLOAD}'
             "Descargar resumen para WhatsApp</a></div>"
         )
-
-    preview_panel = ""
-    if summary.preview_filename:
-        src = f"{_e(prefix)}/media/{quote(job.job_id, safe='')}/{quote(summary.preview_filename, safe='')}"
-        preview_panel = f"""
-    <section class="panel side-col stack" style="padding:16px">
-      <h2 style="font-size:16px">Verificación de flechas</h2>
-      <p class="small muted" style="margin:0">Cuadros de los clips anotados en el momento de cada marca. Cada flecha debe caer sobre el jugador con ese número; si no, revisa ese clip antes de compartirlo.</p>
-      <a href="{src}" target="_blank" rel="noopener"><img class="preview-img" src="{src}" alt="Vista previa de la alineación de flechas en cuatro clips"></a>
-    </section>"""
 
     body = f"""
 <main class="wrap stack" style="gap:18px">
@@ -1178,19 +1121,7 @@ def render_game_dashboard(job: JobState, *, prefix: str = "", csrf: str = "", no
     </section>
   </div>
 
-  <div class="row" style="gap:18px">
-    <section id="auditBox" class="panel main-col stack hidden" style="padding:16px">
-      <h2 style="font-size:16px">Canastas y momentos revisados</h2>
-      <p id="auditSummary" class="small soft" style="margin:0"></p>
-      <div class="audit-wrap">
-        <table class="audit">
-          <thead><tr><th>Período</th><th>YT</th><th>Origen</th><th>Resultado</th><th>Clip</th></tr></thead>
-          <tbody id="auditRows"></tbody>
-        </table>
-      </div>
-    </section>{preview_panel}
-  </div>
-
+  {preview}
   <div class="row" style="gap:18px;align-items:stretch">
     <div id="profiles" class="row" style="gap:18px;flex:999 1 580px;min-width:0;align-items:stretch"></div>
     <section id="notesBox" class="panel stack side-col" style="background:var(--inner);border-style:dashed">
