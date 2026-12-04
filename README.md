@@ -90,7 +90,7 @@ Tools disponibles:
 ## 4. Publicación por etapas
 
 1. Antes de actualizar, restringe **solo** el montaje público de Basket Scout o detén su proceso en 8080. No desactives todo el Funnel en 443 si `/` presta otro servicio. No reutilices una configuración previa con `HOST=0.0.0.0`.
-2. Inicializa las credenciales y arranca en loopback. `GET /api/health` debe devolver `401` sin token y `200` con un Bearer de lectura. Revisa los trabajos previos y logs existentes por actividad inesperada.
+2. Inicializa las credenciales y arranca en loopback. `GET /api/health` debe devolver `401` sin token y `200` con un Bearer de lectura. La respuesta incluye `commit` (el commit con el que arrancó el servidor), `dirty` (`true` si había cambios locales sin commit) y `started_at`. Compara `commit` con `git rev-parse HEAD` para saber si falta reiniciar tras un `git pull`. Revisa los trabajos previos y logs existentes por actividad inesperada.
 3. Restaura el montaje y comprueba desde fuera de tu LAN: Claude inicializa y lista con `read`, no puede lanzar análisis sin `analyze`; sin Bearer, `/basket-scout/mcp` responde `401`. Un visitante sin sesión no puede leer un partido ni descargar un clip; con llave, navegación, reproducción y descargas permanecen bajo la URL web. Verifica que `:8080` no sea accesible por Internet y que `/` siga sirviendo 8002.
 4. Si algo falla, retira **solo** el montaje de Basket Scout o detén 8080 hasta corregirlo. No regreses a la versión sin autenticación mientras siga publicada.
 

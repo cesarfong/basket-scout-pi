@@ -15,6 +15,7 @@ from app.config import Settings
 from app.jobs import JobManager
 from app.mcp_server import create_mcp_server
 from app.models import AnalyzeGameRequest
+from app.version import read_build_info
 from app.web import register_web
 
 
@@ -59,6 +60,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.job_manager = manager
     app.state.mcp = mcp
 
+    build_info = read_build_info()
     api = FastAPI(openapi_url=None)
 
     def permission(name: str):
@@ -71,7 +73,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @api.get("/health", dependencies=[permission("read")])
     def health() -> dict:
-        return {"status": "ok"}
+        return {"status": "ok", **build_info}
 
     @api.post("/games", dependencies=[permission("analyze")])
     def submit_game(req: AnalyzeGameRequest) -> dict:
