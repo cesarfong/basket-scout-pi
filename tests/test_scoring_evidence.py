@@ -208,3 +208,52 @@ def test_verification_errors_are_not_missing_visual_evidence(game, tmp_path, mon
     monkeypatch.setattr(pipeline, "_vision_generate_json", vision)
     with pytest.raises(RuntimeError, match="timeout proveedor|Respuesta de verificación visual no válida"):
         _run(game, tmp_path)
+
+
+def test_bursts_cover_duration_at_high_fps(tmp_path, monkeypatch):
+    from app.scoring_evidence import FramePeriod, build_bursts
+
+    video = FramePeriod(tmp_path / "unused.mp4", 0, 30, 0, 200, 6000)
+    calls = []
+
+    class Cap:
+        def __init__(self, *_):
+            pass
+
+        def set(self, _prop, index):
+            calls.append([int(index)])
+            return True
+
+        def read(self):
+            calls[-1].append(calls[-1][-1] + 1)
+            return True, np.zeros((72, 128, 3), dtype=np.uint8)
+
+        def get(self, _prop):
+            return calls[-1][-1]
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(cv2, "VideoCapture", Cap)
+    sheets = build_bursts(video, (90, 102), [100.0], tmp_path / "s.jpg", lambda: None, None)
+    frames = {i for s in sheets for i in range(s.first, s.stop)}
+    assert all(s.stop - s.first <= 12 for s in sheets)
+    assert {round(100.3 * 30), round(99.7 * 30)} <= frames
+
+
+def test_no_basket_coaching_play_keeps_located_participants(game, tmp_path, monkeypatch):
+    def vision(settings, stage, prompt, images):
+        if stage == "scan":
+            return {"scoreboard_increments_yt_sec": [], "notable_hustle_yt_sec": [104]}
+        if "Locate the action" in prompt:
+            return dict(include_clip=True, category="MEJORAR", title="Tiro forzado", release_yt_sec=103,
+                        player_numbers=["7"], keyframes=[dict(t_sec=10, player_number="7", x_px=500,
+                                                              head_y=240, feet_y=400)])
+        return dict(basket_points=0, make_frame=None)
+
+    monkeypatch.setattr(pipeline, "_vision_generate_json", vision)
+    plays, stats, _ = _run(game, tmp_path)
+    play, = plays
+    assert play.category == "MEJORAR" and play.player_numbers == ["7"] and play.keyframes
+    assert (play.scorer_number, play.assist_number, play.basket_points) == (None, None, 0)
+    assert [(s.points, s.assists) for s in stats] == [(0, 0), (0, 0)]

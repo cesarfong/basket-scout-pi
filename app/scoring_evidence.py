@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+BURST_SEC = 1.6  # Locator times are approximate: ±0.8 s around each estimated moment.
+
 
 @dataclass(frozen=True)
 class FramePeriod:
@@ -63,7 +65,8 @@ def build_bursts(
     first, stop = video.indices(window)
     if stop <= first:
         raise ValueError("Ventana de verificación sin fotogramas.")
-    length = min(12, stop - first)
+    # Cover a fixed duration around each moment, whatever the FPS; sheets still hold 12 tiles.
+    length = min(max(12, math.ceil(BURST_SEC * video.fps)), stop - first)
     indices = set()
     for t in centers:
         center = round((max(window[0], min(window[1], t)) - video.offset) * video.fps)

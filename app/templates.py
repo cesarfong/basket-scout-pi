@@ -940,6 +940,7 @@ let selPlayer = "ALL", selCat = "ALL", currentId = null;
 function catOk(p) {
   if (selCat === "ALL") return true;
   if (selCat === "PTS") return ["TIRO_LIBRE", "DOBLE", "TRIPLE"].includes(p.category);
+  if (selCat === "ASISTENCIA") return p.category === selCat || p.is_assist === true || !!p.assist_number;
   return p.category === selCat;
 }
 function filteredPlays() {

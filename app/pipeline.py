@@ -1146,7 +1146,7 @@ def _audit_candidate(settings, video, label, sec, candidate, roster, tracked, zo
         category, title = _scoring_caption(roles, category)
         tip = "Observa la posición de los jugadores y las líneas de pase."
 
-    if note is None or category in ("DEFENSA", "REBOTE"):
+    if note is None or not roles["basket_points"] or category in ("DEFENSA", "REBOTE"):
         roles["player_numbers"] = list(dict.fromkeys(
             n for raw in overview.get("player_numbers", []) or [] if (n := _norm_jersey(raw)) in tracked
         ))
