@@ -16,6 +16,8 @@ def _git(*args: str) -> str | None:
             cwd=REPO_DIR,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             check=True,
         )
