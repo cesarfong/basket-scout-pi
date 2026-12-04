@@ -74,11 +74,12 @@ def test_pipeline_preview_contains_burned_in_graphics(tmp_path: Path, monkeypatc
     request = AnalyzeGameRequest(source=str(source))
     settings = SimpleNamespace(data_dir=tmp_path, ffmpeg_bin=resolve_ffmpeg_bin())
     play = _play(0, clip_duration_sec=2, keyframes=[
-        PlayerKeyframe(t_sec=0.5, player_number="10", x_px=320, head_y=200, feet_y=290),
+        # 1280x720 reference coordinates; the 640x360 clip draws them at (320, 200-290).
+        PlayerKeyframe(t_sec=0.5, player_number="10", x_px=640, head_y=400, feet_y=580),
     ])
     monkeypatch.setattr(pipeline, "prepare_period_videos", lambda *a: [{"label": "P1", "path": source}])
     monkeypatch.setattr(pipeline, "build_storyboards", lambda *a: {})
-    monkeypatch.setattr(pipeline, "_audit_with_gemini", lambda *a: ([play], [], []))
+    monkeypatch.setattr(pipeline, "_audit_with_gemini", lambda *a: ([play], [], [], []))
     summary = pipeline.run_full_pipeline("demo", request, settings, lambda *a: None)
     assert summary.master_video_filename and play.clip_filename
     assert summary.preview_filename == PREVIEW_FILENAME

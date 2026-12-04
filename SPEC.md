@@ -48,12 +48,14 @@ Cuando se sube un período completo (10–15 min) a un LLM web convencional, ocu
 ### Fase 4 — Localización y verificación
 - La grilla `4x3` (`1920x810`) localiza la acción en los 12 segundos anteriores. Un incremento del marcador o una posible canasta/asistencia requiere revisar secuencias consecutivas al FPS de la fuente; para jugadas no anotadoras basta con la grilla. Si el marcador es tardío se puede ampliar la búsqueda una vez dentro del período.
 - Se verifican por separado el tirador que suelta el balón que entra y el autor del pase que conduce a la canasta. Un rol dudoso queda sin atribuir aunque solo haya un jugador seguido. La jugada conserva su categoría, jugadores, título, consejo y coordenadas para las anotaciones.
+- Coordenadas de las flechas: cada cuadro de la grilla lleva su número (`0`–`11`) y el localizador devuelve `keyframes` con `tile_idx` y `x`, `head_y`, `feet_y` en píxeles dentro de ese cuadro de `480x270`. El código toma el tiempo del fotograma exacto de ese cuadro y convierte la posición a un marco de referencia de `1280x720` del video completo (`x = x0 + x·ancho_recorte/480`, `y = y·alto/270`). Los keyframes incompletos, fuera de la grilla o con valores no numéricos se descartan sin detener el análisis.
+- `summary.candidate_audit` guarda cada momento revisado, haya clip o no: una fila por canasta (las candidatas que llegan al mismo fotograma de canasta se cuentan una vez), con origen (`MARCADOR` o `JUGADA`), si se verificó cuadro a cuadro, puntos, anotador, asistente, fotograma de la canasta y clip. Así quedan visibles las canastas de compañeros y las subidas del marcador sin canasta verificable.
 
 ### Fase 5 — Corte, Anotación Visual y Master MP4
 - `FFmpeg` corta cada jugada conservando la ventana auditada y tres segundos posteriores, dentro del material disponible. Para YouTube se conserva la fuente de mayor calidad para el análisis y se dibujan las anotaciones en la salida de 720p.
 - `OpenCV + Pillow` dibuja por frame:
   - Banner superior estilo TV sin solapamientos (badge de categoría, título, tip `Entrenador:`, período y `YT MM:SS`).
-  - Flecha pulsante con dorsal (`#XX`) y elipse en el piso interpolada linealmente entre keyframes para cada jugador presente en la jugada.
+  - Flecha pulsante con dorsal (`#XX`) y elipse en el piso interpolada linealmente entre keyframes para cada jugador presente en la jugada; las coordenadas de referencia (`1280x720`) se escalan al tamaño real del clip.
 - Se codifica con `libx264` + audio original `aac` y se concatena `Resumen_Anotado.mp4`.
 - Una hoja `preview_clips_annotated.jpg` reúne fotogramas de hasta cuatro clips terminados para revisar sus anotaciones. Aparece en el dashboard y como enlace en el resumen MCP si la web está habilitada; no se genera sin clips.
 
