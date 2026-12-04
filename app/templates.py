@@ -1042,9 +1042,10 @@ function candidateResult(c, tracked) {
     if (!c.verified) return ["Jugada sin canasta", ""];
     return [c.origin === "MARCADOR" ? "Canasta no verificable en los cuadros" : "Sin canasta", c.origin === "MARCADOR" ? "r-warn" : ""];
   }
-  if (!c.scorer_number) return ["Anotador no verificado", "r-warn"];
   const pts = c.basket_points + (c.basket_points === 1 ? " pt" : " pts");
   const ast = c.assist_number ? " · asist. #" + c.assist_number : "";
+  if (!c.scorer_number) return ["Anotador no verificado (" + pts + ")" + ast,
+    c.assist_number && tracked.has(c.assist_number) ? "r-assist" : "r-warn"];
   if (tracked.has(c.scorer_number)) return ["Anotó #" + c.scorer_number + " (" + pts + ")" + ast, "r-ok"];
   if (c.assist_number && tracked.has(c.assist_number))
     return ["Asistió #" + c.assist_number + " → anotó #" + c.scorer_number + " (" + pts + ")", "r-assist"];
