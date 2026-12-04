@@ -12,7 +12,7 @@ REPO_DIR = Path(__file__).resolve().parent.parent
 def _git(*args: str) -> str | None:
     try:
         result = subprocess.run(
-            ["git", *args],
+            ["git", f"--git-dir={REPO_DIR / '.git'}", f"--work-tree={REPO_DIR}", *args],
             cwd=REPO_DIR,
             capture_output=True,
             text=True,
