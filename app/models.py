@@ -174,6 +174,9 @@ class PlayerSummaryStats(BaseModel):
     )
     estimated_distance_low_m: int = Field(default=0, description="minutes_played x 112 m/min")
     estimated_distance_high_m: int = Field(default=0, description="minutes_played x 118 m/min")
+    summary: str = Field(
+        default="", description="Short Spanish description of the player's analyzed periods"
+    )
     strengths: list[str] = Field(default_factory=list)
     improvements: list[str] = Field(default_factory=list)
 

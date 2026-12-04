@@ -80,6 +80,7 @@ def test_pipeline_preview_contains_burned_in_graphics(tmp_path: Path, monkeypatc
     monkeypatch.setattr(pipeline, "prepare_period_videos", lambda *a: [{"label": "P1", "path": source}])
     monkeypatch.setattr(pipeline, "build_storyboards", lambda *a: {})
     monkeypatch.setattr(pipeline, "_audit_with_gemini", lambda *a: ([play], [], [], []))
+    monkeypatch.setattr(pipeline, "summarize_players", lambda *a: [])
     summary = pipeline.run_full_pipeline("demo", request, settings, lambda *a: None)
     assert summary.master_video_filename and play.clip_filename
     assert summary.preview_filename == PREVIEW_FILENAME

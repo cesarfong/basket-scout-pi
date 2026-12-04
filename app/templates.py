@@ -1030,13 +1030,14 @@ function showCurrent(autoplay) {
 }
 function renderProfiles() {
   const st = (selPlayer === "ALL" ? S.player_stats : S.player_stats.filter((s) => s.number === selPlayer))
-    .filter((s) => (s.strengths && s.strengths.length) || (s.improvements && s.improvements.length));
+    .filter((s) => s.summary || (s.strengths && s.strengths.length) || (s.improvements && s.improvements.length));
   const list = (items) => items && items.length
     ? `<ul style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px" class="soft">${items.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>`
     : '<p class="small muted" style="margin:0">Sin datos.</p>';
   $("profiles").innerHTML = st.map((s) => `
     <section class="panel stack" style="flex:1 1 340px;min-width:0">
       <div style="display:flex;align-items:center;gap:10px"><span class="dot" style="width:12px;height:12px;background:${safeColor(D.colors[s.number])}"></span><h2 style="font-size:16px">#${esc(s.number)} ${esc(s.name)}</h2></div>
+      ${s.summary ? `<p class="soft" style="margin:0;line-height:1.5">${esc(s.summary)}</p>` : ""}
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px">
         <div><div class="small" style="font-weight:700;color:var(--ok);margin-bottom:6px">FORTALEZAS</div>${list(s.strengths)}</div>
         <div><div class="small" style="font-weight:700;color:#fb923c;margin-bottom:6px">A MEJORAR</div>${list(s.improvements)}</div>
