@@ -1058,9 +1058,9 @@ function renderCandidates() {
   const baskets = all.filter((c) => c.basket_points > 0);
   const n = (f) => baskets.filter(f).length;
   const scored = n((c) => tracked.has(c.scorer_number));
-  const assisted = n((c) => !tracked.has(c.scorer_number) && tracked.has(c.assist_number));
+  const assisted = n((c) => tracked.has(c.assist_number));
   const unknown = n((c) => !c.scorer_number);
-  const others = baskets.length - scored - assisted - unknown;
+  const others = n((c) => !!c.scorer_number && !tracked.has(c.scorer_number) && !tracked.has(c.assist_number));
   const unverifiable = all.filter((c) => !c.basket_points && c.origin === "MARCADOR").length;
   const nums = [...tracked];
   const one = nums.length === 1;
