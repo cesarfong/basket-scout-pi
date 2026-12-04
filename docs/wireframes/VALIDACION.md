@@ -54,7 +54,7 @@ Revisión de cada elemento de los [wireframes](README.md) contra lo que hoy prod
 | KPI Asistencias | ⚠️ | `assists` (problema 1) |
 | KPI Puntos creados | ⚠️ | `points_created` (problema 2) |
 | KPI Rebotes, Robos y tapones | ✅ | `rebounds`, `steals_blocks` (se cuentan por categoría de jugada) |
-| KPI Distancia estimada | ⚠️ | `estimated_distance_m` es una constante, no una medición (problema 3) |
+| KPI Distancia estimada | 🟡 | `minutes_played` × 112–118 m/min; solo con períodos (problema 3, resuelto) |
 | Reproductor del clip anotado, “Descargar clip”, “YouTube 12:34” | ✅ | `clip_filename`, `yt_sec`, `yt_timestamp` |
 | Lista de jugadas: categoría, período, tiempo, título, consejo, dorsales | ✅ | `PlayEvent` |
 | Filtro por tipo de jugada | 🟡 | `PlayEvent.category` |
@@ -79,6 +79,9 @@ Estos problemas afectan los números que muestra el dashboard, no solo la interf
    fijo por período, no una medición. Mostrarlo choca con el principio anti-alucinación del
    [SPEC](../../SPEC.md).
    **Propuesta:** ocultarlo hasta que se calcule de verdad (por ejemplo, desde los keyframes).
+   **Estado:** resuelto. La distancia se calcula con los minutos reales de los períodos pedidos
+   (`minutes_played`) a 112–118 m/min y se muestra como rango estimado. Sin períodos no se
+   calcula ni se muestra. Sigue siendo una estimación por ritmo, no una medición del recorrido.
 4. **Cobertura de la fase 3** (`stage1` recibe `sheets[:6]`): solo se envían las primeras 6
    hojas de storyboard (6 × 20 frames × 3 s = **6 minutos por período**).
    - Un período de 8:17 (ej. 609–1106 s) pierde sus últimos 2 minutos.
@@ -101,11 +104,12 @@ Estos problemas afectan los números que muestra el dashboard, no solo la interf
    `scoring_audit_notes`.
 5. `strengths` / `improvements`: una llamada final al modelo de auditoría, solo con texto, a
    partir de las jugadas ya verificadas.
-6. Distancia: quitarla del modelo o calcularla de verdad (problema 3).
+6. ~~Distancia: quitarla del modelo o calcularla de verdad (problema 3).~~ Hecho con minutos de período.
 7. Opcional: endpoint de metadatos del video (título y duración) para la vista previa.
 
 ## Qué implementa hoy `app/templates.py`
 
-La plantilla nueva implementa todo lo marcado ✅ y 🟡. Los elementos ❌ y la distancia
-estimada **no se muestran**, para no presentar datos inventados. Las secciones *Fortalezas /
+La plantilla nueva implementa todo lo marcado ✅ y 🟡. Los elementos ❌ **no se muestran**, para
+no presentar datos inventados. La distancia estimada aparece solo cuando hay períodos, como
+rango y con su base (minutos × m/min) a la vista. Las secciones *Fortalezas /
 A mejorar* aparecen solas cuando el backend empiece a llenar esos campos.

@@ -61,6 +61,7 @@ Cuando se sube un período completo (10–15 min) a un LLM web convencional, ocu
 
 ### Fase 6 — Entrega Desacoplada (MCP + FastAPI)
 - **FastAPI (`/games/{job_id}`):** Dashboard interactivo con selector multi-jugador (`Todos`, `#10 ...`), KPIs, reproductor HTML5 con soporte de seeking (`FileResponse`) y descarga directa de MP4.
+- **Distancia estimada:** `minutes_played` es la duración real de los períodos pedidos, recortada a lo que el video cubre (incluye las pausas dentro del período). La distancia es `minutes_played × 112–118 m/min` (`estimated_distance_low_m` / `_high_m`, con 115 m/min en `estimated_distance_m`), el mismo ritmo del análisis manual original. Sin períodos (video completo) no hay minutos jugados conocidos: `minutes_played` queda `null`, la distancia en 0 y el dashboard no la muestra. Todos los jugadores seguidos comparten los mismos períodos, así que con varios jugadores se muestra la estimación por jugador, nunca una suma.
 - **Historial persistente:** El estado y el resumen automático se guardan en `data/jobs/<job_id>/status.json`. Los clips y la vista previa son archivos separados.
 
 ### Recuperación manual por el skill

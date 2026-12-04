@@ -1056,15 +1056,43 @@ def resolve_attribution(res: dict, tracked: set[str], sheets: list[FrameSheet]) 
     }
 
 
+# Distance covered per minute of a period, as estimated in the original manual analysis.
+DISTANCE_M_PER_MIN = (112, 115, 118)  # low, central, high
+
+
+def played_minutes(request: AnalyzeGameRequest, period_videos: list[dict]) -> float | None:
+    """Minutes of the periods the tracked players played: the real span of each period.
+
+    Only known when the request lists the periods; a whole video also holds breaks and
+    periods on the bench, so it gives no minutes at all.
+    """
+    if not request.periods:
+        return None
+    total = 0.0
+    for pinfo in period_videos:
+        requested = next((p for p in request.periods if p.label == pinfo["label"]), None)
+        try:
+            video = FramePeriod.open(pinfo["path"], float(pinfo["yt_offset"]), requested)
+            span = video.end - video.start  # clamped to what the video really covers
+        except RuntimeError:
+            span = requested.end_sec - requested.start_sec if requested else 0.0
+        total += max(0.0, span)
+    return round(total / 60, 1)
+
+
 def compute_player_stats(
-    players: list[PlayerProfile], plays: list[PlayEvent], n_periods: int
+    players: list[PlayerProfile], plays: list[PlayEvent], minutes: float | None
 ) -> list[PlayerSummaryStats]:
     """Aggregate per-player stats from verified plays using explicit roles."""
+    low, mid, high = (round(minutes * rate) if minutes else 0 for rate in DISTANCE_M_PER_MIN)
     stats = {
         p.number: PlayerSummaryStats(
             name=p.name,
             number=p.number,
-            estimated_distance_m=n_periods * 1150,
+            minutes_played=minutes,
+            estimated_distance_m=mid,
+            estimated_distance_low_m=low,
+            estimated_distance_high_m=high,
         )
         for p in players
     }
@@ -1391,7 +1419,7 @@ def _audit_with_gemini(
                 play_id=play_id if included else None,
             ))
 
-    stats = compute_player_stats(request.players, all_plays, len(period_videos))
+    stats = compute_player_stats(request.players, all_plays, played_minutes(request, period_videos))
     return all_plays, stats, audit_notes, reviewed
 
 
