@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from app import version
 from app.auth import Credentials
 from app.config import Settings
 from app.main import create_app
@@ -56,12 +57,24 @@ def _client(app, **kwargs):
         yield client
 
 
-def test_health_and_home_page(tmp_path: Path) -> None:
+def test_health_and_home_page(tmp_path: Path, monkeypatch) -> None:
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    git_output = {
+        ("rev-parse", "HEAD"): commit,
+        ("status", "--porcelain", "--untracked-files=no"): " M app/main.py",
+    }
+    monkeypatch.setattr(version, "_git", lambda *args: git_output[args])
+
     app = create_app(_test_settings(tmp_path))
     with _client(app) as client:
         r_health = client.get("/api/health")
         assert r_health.status_code == 200
-        assert r_health.json()["status"] == "ok"
+        health = r_health.json()
+        assert health["status"] == "ok"
+        assert health["commit"] == commit
+        assert health["commit_short"] == commit[:7]
+        assert health["dirty"] is True
+        assert health["started_at"]
 
         r_home = client.get("/")
         assert r_home.status_code == 200
@@ -250,3 +263,14 @@ def test_completed_game_dashboard_and_mcp_tools(tmp_path: Path) -> None:
         )
         assert r_mcp.status_code == 200
         assert "basket-scout" in r_mcp.text
+
+
+def test_build_info_without_git(monkeypatch) -> None:
+    from app import version
+
+    monkeypatch.setattr(version, "_git", lambda *args: None)
+    info = version.read_build_info()
+    assert info["commit"] is None
+    assert info["commit_short"] is None
+    assert info["dirty"] is None
+    assert info["started_at"]
