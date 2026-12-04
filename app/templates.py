@@ -968,7 +968,18 @@ function renderKpis() {
   const sum = (k) => st.reduce((a, s) => a + (s[k] || 0), 0);
   const kpis = [["Puntos directos", sum("points")], ["Asistencias verificadas", sum("assists")], ["Puntos creados", sum("points_created")],
     ["Rebotes clave", sum("rebounds")], ["Robos y tapones", sum("steals_blocks")]];
-  $("kpis").innerHTML = kpis.map(([l, v]) => `<div class="kpi"><div class="v display">${esc(v)}</div><div class="l">${esc(l)}</div></div>`).join("");
+  // Same periods for every tracked player: show one player's estimate, never a sum.
+  const d = st.find((s) => s.minutes_played);
+  if (d) {
+    const km = (m) => (m / 1000).toFixed(1).replace(".", ",");
+    const range = km(d.estimated_distance_low_m) === km(d.estimated_distance_high_m)
+      ? km(d.estimated_distance_m) : km(d.estimated_distance_low_m) + "–" + km(d.estimated_distance_high_m);
+    kpis.push(["Distancia estimada" + (st.length > 1 ? " por jugador" : ""), range,
+      `${String(d.minutes_played).replace(".", ",")} min × 112–118 m/min`, "km"]);
+  }
+  $("kpis").innerHTML = kpis.map(([l, v, hint, unit]) => `<div class="kpi"${hint ? ` title="${esc(hint)}"` : ""}>` +
+    `<div class="v display" style="white-space:nowrap">${esc(v)}${unit ? `<span style="font-size:.5em"> ${esc(unit)}</span>` : ""}</div>` +
+    `<div class="l">${esc(l)}</div>${hint ? `<div class="l" style="font-size:11px">${esc(hint)}</div>` : ""}</div>`).join("");
 }
 function renderCats() {
   $("catChips").innerHTML = CAT_FILTERS.map(([k, l]) => `<button type="button" class="cchip" data-cat="${k}" aria-pressed="${selCat === k}">${l}</button>`).join("");
@@ -1019,13 +1030,14 @@ function showCurrent(autoplay) {
 }
 function renderProfiles() {
   const st = (selPlayer === "ALL" ? S.player_stats : S.player_stats.filter((s) => s.number === selPlayer))
-    .filter((s) => (s.strengths && s.strengths.length) || (s.improvements && s.improvements.length));
+    .filter((s) => s.summary || (s.strengths && s.strengths.length) || (s.improvements && s.improvements.length));
   const list = (items) => items && items.length
     ? `<ul style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px" class="soft">${items.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>`
     : '<p class="small muted" style="margin:0">Sin datos.</p>';
   $("profiles").innerHTML = st.map((s) => `
     <section class="panel stack" style="flex:1 1 340px;min-width:0">
       <div style="display:flex;align-items:center;gap:10px"><span class="dot" style="width:12px;height:12px;background:${safeColor(D.colors[s.number])}"></span><h2 style="font-size:16px">#${esc(s.number)} ${esc(s.name)}</h2></div>
+      ${s.summary ? `<p class="soft" style="margin:0;line-height:1.5">${esc(s.summary)}</p>` : ""}
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px">
         <div><div class="small" style="font-weight:700;color:var(--ok);margin-bottom:6px">FORTALEZAS</div>${list(s.strengths)}</div>
         <div><div class="small" style="font-weight:700;color:#fb923c;margin-bottom:6px">A MEJORAR</div>${list(s.improvements)}</div>

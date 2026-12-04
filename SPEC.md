@@ -51,6 +51,11 @@ Cuando se sube un período completo (10–15 min) a un LLM web convencional, ocu
 - Coordenadas de las flechas: cada cuadro de la grilla lleva su número (`0`–`11`) y el localizador devuelve `keyframes` con `tile_idx` y `x`, `head_y`, `feet_y` en píxeles dentro de ese cuadro de `480x270`. El código toma el tiempo del fotograma exacto de ese cuadro y convierte la posición a un marco de referencia de `1280x720` del video completo (`x = x0 + x·ancho_recorte/480`, `y = y·alto/270`). Los keyframes incompletos, fuera de la grilla o con valores no numéricos se descartan sin detener el análisis.
 - `summary.candidate_audit` guarda cada momento revisado, haya clip o no: una fila por canasta (las candidatas que llegan al mismo fotograma de canasta se cuentan una vez), con origen (`MARCADOR` o `JUGADA`), si se verificó cuadro a cuadro, puntos, anotador, asistente, fotograma de la canasta y clip. Así quedan visibles las canastas de compañeros y las subidas del marcador sin canasta verificable.
 
+### Resumen por jugador
+- Tras la auditoría, una sola llamada de texto al modelo de auditoría redacta para cada jugador configurado un resumen (`summary`, 2 a 4 oraciones sobre los períodos analizados) y hasta tres `strengths` e `improvements`, frases generales sobre patrones de juego, no sobre un fotograma.
+- El modelo recibe solo los períodos con sus minutos, las estadísticas y las jugadas verificadas de cada jugador. Cada fortaleza o aspecto a mejorar debe apoyarse en `play_id` de jugadas verificadas de ese jugador; esa evidencia no se muestra, pero lo que no la tiene se descarta. Un jugador sin jugadas verificadas queda sin resumen.
+- Si la llamada falla, el análisis termina igual y queda una nota de auditoría; la cancelación del trabajo no se ignora.
+
 ### Fase 5 — Corte, Anotación Visual y Master MP4
 - `FFmpeg` corta cada jugada conservando la ventana auditada y tres segundos posteriores, dentro del material disponible. Para YouTube se conserva la fuente de mayor calidad para el análisis y se dibujan las anotaciones en la salida de 720p.
 - `OpenCV + Pillow` dibuja por frame:
@@ -61,6 +66,7 @@ Cuando se sube un período completo (10–15 min) a un LLM web convencional, ocu
 
 ### Fase 6 — Entrega Desacoplada (MCP + FastAPI)
 - **FastAPI (`/games/{job_id}`):** Dashboard interactivo con selector multi-jugador (`Todos`, `#10 ...`), KPIs, reproductor HTML5 con soporte de seeking (`FileResponse`) y descarga directa de MP4.
+- **Distancia estimada:** `minutes_played` es la duración real de los períodos pedidos, recortada a lo que el video cubre (incluye las pausas dentro del período). La distancia es `minutes_played × 112–118 m/min` (`estimated_distance_low_m` / `_high_m`, con 115 m/min en `estimated_distance_m`), el mismo ritmo del análisis manual original. Sin períodos (video completo) no hay minutos jugados conocidos: `minutes_played` queda `null`, la distancia en 0 y el dashboard no la muestra. Todos los jugadores seguidos comparten los mismos períodos, así que con varios jugadores se muestra la estimación por jugador, nunca una suma.
 - **Historial persistente:** El estado y el resumen automático se guardan en `data/jobs/<job_id>/status.json`. Los clips y la vista previa son archivos separados.
 
 ### Recuperación manual por el skill

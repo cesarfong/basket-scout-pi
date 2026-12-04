@@ -164,7 +164,19 @@ class PlayerSummaryStats(BaseModel):
     points_created: int = 0
     rebounds: int = 0
     steals_blocks: int = 0
-    estimated_distance_m: int = 0
+    minutes_played: float | None = Field(
+        default=None,
+        description="Minutes of the analyzed periods (real video span, stoppages included); "
+        "None when no periods were given, since minutes played are then unknown",
+    )
+    estimated_distance_m: int = Field(
+        default=0, description="minutes_played x 115 m/min; 0 when minutes_played is unknown"
+    )
+    estimated_distance_low_m: int = Field(default=0, description="minutes_played x 112 m/min")
+    estimated_distance_high_m: int = Field(default=0, description="minutes_played x 118 m/min")
+    summary: str = Field(
+        default="", description="Short Spanish description of the player's analyzed periods"
+    )
     strengths: list[str] = Field(default_factory=list)
     improvements: list[str] = Field(default_factory=list)
 

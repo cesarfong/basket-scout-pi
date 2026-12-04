@@ -1056,15 +1056,50 @@ def resolve_attribution(res: dict, tracked: set[str], sheets: list[FrameSheet]) 
     }
 
 
+# Distance covered per minute of a period, as estimated in the original manual analysis.
+DISTANCE_M_PER_MIN = (112, 115, 118)  # low, central, high
+
+
+def period_minutes(request: AnalyzeGameRequest, period_videos: list[dict]) -> dict[str, float]:
+    """Real span in minutes of each requested period, clamped to what its video covers."""
+    spans: dict[str, float] = {}
+    for pinfo in period_videos:
+        requested = next((p for p in request.periods if p.label == pinfo["label"]), None)
+        if requested is None:
+            continue
+        try:
+            video = FramePeriod.open(pinfo["path"], float(pinfo["yt_offset"]), requested)
+            span = video.end - video.start
+        except RuntimeError:
+            span = requested.end_sec - requested.start_sec
+        spans[pinfo["label"]] = max(0.0, span) / 60
+    return spans
+
+
+def played_minutes(request: AnalyzeGameRequest, period_videos: list[dict]) -> float | None:
+    """Minutes of the periods the tracked players played: the real span of each period.
+
+    Only known when the request lists the periods; a whole video also holds breaks and
+    periods on the bench, so it gives no minutes at all.
+    """
+    if not request.periods:
+        return None
+    return round(sum(period_minutes(request, period_videos).values()), 1)
+
+
 def compute_player_stats(
-    players: list[PlayerProfile], plays: list[PlayEvent], n_periods: int
+    players: list[PlayerProfile], plays: list[PlayEvent], minutes: float | None
 ) -> list[PlayerSummaryStats]:
     """Aggregate per-player stats from verified plays using explicit roles."""
+    low, mid, high = (round(minutes * rate) if minutes else 0 for rate in DISTANCE_M_PER_MIN)
     stats = {
         p.number: PlayerSummaryStats(
             name=p.name,
             number=p.number,
-            estimated_distance_m=n_periods * 1150,
+            minutes_played=minutes,
+            estimated_distance_m=mid,
+            estimated_distance_low_m=low,
+            estimated_distance_high_m=high,
         )
         for p in players
     }
@@ -1391,7 +1426,7 @@ def _audit_with_gemini(
                 play_id=play_id if included else None,
             ))
 
-    stats = compute_player_stats(request.players, all_plays, len(period_videos))
+    stats = compute_player_stats(request.players, all_plays, played_minutes(request, period_videos))
     return all_plays, stats, audit_notes, reviewed
 
 
@@ -1418,6 +1453,112 @@ def _interpolate_keyframe(
                 int(a.feet_y + (b.feet_y - a.feet_y) * ratio),
             )
     return None
+
+
+SUMMARY_MAX_ITEMS = 3
+SUMMARY_MAX_CHARS = 600
+ITEM_MAX_CHARS = 160
+
+
+def _player_plays(plays: list[PlayEvent], number: str) -> list[PlayEvent]:
+    return [p for p in plays
+            if number in p.player_numbers or number in (p.scorer_number, p.assist_number)]
+
+
+def _play_line(play: PlayEvent, number: str) -> str:
+    if play.scorer_number == number and play.is_direct_points:
+        role = f"anotó {play.basket_points} pts"
+    elif play.assist_number == number and play.is_assist:
+        role = "asistió"
+    else:
+        role = "participó"
+    return (f"- id {play.play_id} | período {play.period} | {play.category} | {role} | "
+            f"{play.title} | consejo: {play.coach_tip}")
+
+
+def summarize_players(
+    settings: Settings,
+    request: AnalyzeGameRequest,
+    period_videos: list[dict],
+    plays: list[PlayEvent],
+    stats: list[PlayerSummaryStats],
+) -> list[str]:
+    """Write a short description of each tracked player's analyzed periods.
+
+    One text-only call to the audit model, fed only the verified plays and numbers. Every
+    strength and improvement must rest on that player's verified plays (play ids, used as
+    evidence only and never shown); anything else is dropped. Returns audit notes; a failed
+    call leaves the summaries empty instead of failing the finished analysis.
+    """
+    by_number = {s.number: s for s in stats}
+    evidence = {s.number: _player_plays(plays, s.number) for s in stats}
+    if not any(evidence.values()):
+        return []
+    minutes = period_minutes(request, period_videos)
+    periods = ", ".join(
+        f"{label} ({minutes[label]:.1f} min)" if label in minutes else label
+        for label in (p["label"] for p in period_videos)
+    )
+    blocks = []
+    for p in request.players:
+        st = by_number[p.number]
+        lines = "\n".join(_play_line(play, p.number) for play in evidence[p.number])
+        blocks.append(
+            f"Player #{p.number} {p.name} ({p.position}): {st.points} pts, {st.assists} assists, "
+            f"{st.points_created} points created, {st.rebounds} rebounds, "
+            f"{st.steals_blocks} steals/blocks.\nVerified plays:\n{lines or '- none'}"
+        )
+    prompt = (
+        "You are a youth basketball coach writing the post-game summary for each tracked player, "
+        f"covering only the analyzed periods: {periods}. Team: {request.team_name_on_scoreboard}.\n"
+        "Use ONLY the numbers and verified plays below. Do not mention anything they do not show "
+        "(no minutes, distance or stats that are not listed, no guesses about the rest of the game).\n\n"
+        + "\n\n".join(blocks) +
+        "\n\nFor each player write in Spanish, addressed to the coach and parents:\n"
+        f"- summary: 2 to 4 sentences describing how the player played across these periods "
+        f"(max {SUMMARY_MAX_CHARS} characters). Do not cite play ids or timestamps.\n"
+        f"- strengths and improvements: up to {SUMMARY_MAX_ITEMS} each, one short general sentence "
+        f"(max {ITEM_MAX_CHARS} characters) about a pattern, not a single frame. Back each one with "
+        "the ids of that player's verified plays it is based on (evidence only, not shown). "
+        "Improvements come from MEJORAR plays and coach tips. Leave a list empty without evidence.\n"
+        'Return JSON: {"players":[{"number":"31","summary":"...",'
+        '"strengths":[{"text":"...","play_ids":["P2_01"]}],'
+        '"improvements":[{"text":"...","play_ids":["P2_05"]}]}]}'
+    )
+    try:
+        res = _vision_generate_json(settings, "audit", prompt, [])
+        entries = res.get("players") if isinstance(res, dict) else None
+        if not isinstance(entries, list):
+            raise ValueError("falta la lista de jugadores")
+    except (RuntimeError, ValueError, KeyError, IndexError, TypeError, httpx.HTTPError) as exc:
+        return [f"No se pudo redactar el resumen por jugador: {exc}"]
+
+    def items(raw: object, allowed: set[str]) -> list[str]:
+        out = []
+        for item in raw if isinstance(raw, list) else []:
+            if len(out) == SUMMARY_MAX_ITEMS or not isinstance(item, dict):
+                continue
+            text, ids = item.get("text"), item.get("play_ids")
+            if (isinstance(text, str) and 0 < len(text.strip()) <= ITEM_MAX_CHARS
+                    and isinstance(ids, list) and ids
+                    and all(isinstance(i, str) and i in allowed for i in ids)):
+                out.append(text.strip())
+        return out
+
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        number = _norm_jersey(entry.get("number"))
+        st = by_number.get(number or "")
+        if st is None or not evidence[st.number]:
+            continue  # no verified plays: nothing to describe without inventing
+        allowed = {play.play_id for play in evidence[st.number]}
+        summary = entry.get("summary")
+        if isinstance(summary, str) and 0 < len(summary.strip()) <= SUMMARY_MAX_CHARS:
+            st.summary = summary.strip()
+        st.strengths = items(entry.get("strengths"), allowed)
+        st.improvements = items(entry.get("improvements"), allowed)
+    return []
 
 
 def render_annotated_clips(
@@ -1625,6 +1766,8 @@ def run_full_pipeline(
     plays, stats, notes, reviewed = _audit_with_gemini(
         settings, request, period_videos, storyboards, job_dir, on_progress
     )
+    on_progress(JobStage.AUDITING, 71, "Redactando el resumen de cada jugador...")
+    notes.extend(summarize_players(settings, request, period_videos, plays, stats))
     youtube_id = extract_youtube_id(request.source)
     master_name = render_annotated_clips(
         period_videos, request.players, plays, job_dir, settings.ffmpeg_bin, on_progress,

@@ -172,6 +172,8 @@ def test_same_make_merges_compatible_roles_but_keeps_distinct_baskets_and_defens
     ]
     assert plays[-1].clip_start_sec + plays[-1].clip_duration_sec == pytest.approx(120 - 90.4)
     assert [(s.points, s.assists, s.steals_blocks) for s in stats] == [(3, 0, 1), (0, 1, 0)]
+    # Requested 92-120 s inside a 90.4-120.4 s video: 28 s of play for both players.
+    assert {(s.minutes_played, s.estimated_distance_m) for s in stats} == {(0.5, 58)}
 
 
 @pytest.mark.parametrize("second_make", [72, 71])

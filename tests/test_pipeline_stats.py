@@ -67,7 +67,7 @@ def test_assisted_triple_credits_scorer_and_passer_separately() -> None:
     assert roles["is_assist"] is True
 
     play = _play(category="ASISTENCIA", **{k: roles[k] for k in roles})
-    stats = {s.number: s for s in pipeline.compute_player_stats(_players(), [play], 2)}
+    stats = {s.number: s for s in pipeline.compute_player_stats(_players(), [play], None)}
     assert (stats["7"].points, stats["7"].assists) == (3, 0)
     assert (stats["10"].points, stats["10"].assists, stats["10"].points_created) == (0, 1, 3)
 
@@ -77,7 +77,7 @@ def test_untracked_scorer_gives_only_the_assist() -> None:
     assert roles["is_direct_points"] == 0
     assert roles["is_assist"] is True
     play = _play(**{k: roles[k] for k in roles})
-    stats = {s.number: s for s in pipeline.compute_player_stats(_players(), [play], 1)}
+    stats = {s.number: s for s in pipeline.compute_player_stats(_players(), [play], None)}
     assert (stats["10"].points, stats["10"].assists, stats["10"].points_created) == (0, 1, 2)
 
 
@@ -85,7 +85,7 @@ def test_unclear_scorer_counts_for_nobody() -> None:
     roles = _roles(player_numbers=["10", "7"], basket_points=2)
     assert roles["scorer_number"] is None
     play = _play(**{k: roles[k] for k in roles})
-    stats = pipeline.compute_player_stats(_players(), [play], 1)
+    stats = pipeline.compute_player_stats(_players(), [play], None)
     assert all(s.points == 0 and s.assists == 0 for s in stats)
 
 
@@ -112,7 +112,7 @@ def test_rebounds_and_defense_still_count_for_every_tracked_player() -> None:
         _play(category="REBOTE", player_numbers=["10"]),
         _play(play_id="P1_02", category="DEFENSA", player_numbers=["10", "7"]),
     ]
-    stats = {s.number: s for s in pipeline.compute_player_stats(_players(), plays, 1)}
+    stats = {s.number: s for s in pipeline.compute_player_stats(_players(), plays, None)}
     assert (stats["10"].rebounds, stats["10"].steals_blocks) == (1, 1)
     assert (stats["7"].rebounds, stats["7"].steals_blocks) == (0, 1)
 
