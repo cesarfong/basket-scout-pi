@@ -93,9 +93,13 @@ class PlayerKeyframe(BaseModel):
 
     t_sec: float = Field(..., ge=0.0, description="Seconds relative to clip start")
     player_number: str = Field(..., description="Jersey number of the tracked player")
-    x_px: int = Field(..., description="Horizontal pixel center (1280x720 space)")
-    head_y: int = Field(..., description="Pixel Y above player head")
-    feet_y: int = Field(..., description="Pixel Y at player sneakers")
+    x_px: int = Field(
+        ...,
+        description="Horizontal pixel center in a 1280x720 reference frame of the full video; "
+        "scaled to the rendered clip size when drawing",
+    )
+    head_y: int = Field(..., description="Pixel Y above player head (1280x720 reference frame)")
+    feet_y: int = Field(..., description="Pixel Y at player sneakers (1280x720 reference frame)")
 
 
 class PlayEvent(BaseModel):
@@ -128,6 +132,28 @@ class PlayEvent(BaseModel):
     keyframes: list[PlayerKeyframe] = Field(default_factory=list)
 
 
+class CandidateAudit(BaseModel):
+    """One reviewed moment (scan candidates resolving to the same basket count once).
+
+    Kept whether or not it became a clip, so discarded baskets (e.g. a teammate's) stay visible.
+    """
+
+    period: str
+    yt_sec: int
+    yt_timestamp: str
+    scan_secs: list[int] = Field(default_factory=list, description="Scan seconds merged into this row")
+    origin: Literal["MARCADOR", "JUGADA"] = Field(
+        ..., description="MARCADOR: the team's score went up; JUGADA: a notable tracked-player moment"
+    )
+    verified: bool = Field(default=False, description="Frame-by-frame scoring verification ran")
+    basket_points: int = Field(default=0, ge=0, le=3, description="Verified basket value, 0 if none")
+    scorer_number: str | None = None
+    assist_number: str | None = None
+    make_frame: int | None = Field(default=None, description="Source frame where the ball goes in")
+    included: bool = Field(default=False, description="Whether the moment became a clip")
+    play_id: str | None = Field(default=None, description="play_id of the clip, when included")
+
+
 class PlayerSummaryStats(BaseModel):
     """Aggregated stats for one tracked player."""
 
@@ -154,6 +180,10 @@ class GameSummary(BaseModel):
     player_stats: list[PlayerSummaryStats] = Field(default_factory=list)
     plays: list[PlayEvent] = Field(default_factory=list)
     scoring_audit_notes: list[str] = Field(default_factory=list)
+    candidate_audit: list[CandidateAudit] = Field(
+        default_factory=list,
+        description="Every reviewed basket or moment, kept or discarded",
+    )
     master_video_filename: str | None = None
     preview_filename: str | None = None
 

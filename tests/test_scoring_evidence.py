@@ -80,7 +80,7 @@ def test_wire_jpegs_locate_rejected_increment_and_extend_clip(
                           category="MEJORAR", scorer_number="7", assist_number="10")
             if calls.count("locate") == 2:
                 output.update(pass_yt_sec=93.1, release_yt_sec=95, make_yt_sec=95.9)
-            output["keyframes"] = [dict(t_sec=1, player_number=n, x_px=500, head_y=240, feet_y=400)
+            output["keyframes"] = [dict(tile_idx=1, player_number=n, x=240, head_y=54, feet_y=216)
                                    for n in ("7", "10")]
         else:
             calls.append("verify")
@@ -111,7 +111,7 @@ def test_wire_jpegs_locate_rejected_increment_and_extend_clip(
         return httpx.Response(200, json=reply, request=httpx.Request("POST", url))
 
     monkeypatch.setattr(pipeline.httpx, "post", post)
-    plays, stats, notes = _run(game, tmp_path, provider)
+    plays, stats, notes, _ = _run(game, tmp_path, provider)
     assert calls == ["locate", "verify", "locate", "verify"]
     play, = plays
     assert play.yt_sec == 95 and any("F41" in n for n in notes)
@@ -119,7 +119,10 @@ def test_wire_jpegs_locate_rejected_increment_and_extend_clip(
     first = 20 if provider == "gemini" else 34
     assert play.clip_start_sec == pytest.approx(first / 7.5)
     assert play.clip_duration_sec + play.clip_start_sec + 90.4 == pytest.approx(113)
-    assert any(k.t_sec == pytest.approx(99 - 90.4 - first / 7.5) for k in play.keyframes)
+    # Overview 98-110.13s: tile 1 is frame 57 + round(90 / 11) = 65, exactly as labelled.
+    kf = next(k for k in play.keyframes if k.t_sec == pytest.approx((65 - first) / 7.5))
+    # 128x72 source, RIGHT rim: crop x0 = 45, width 83 -> reference 1280x720 is 10x the source.
+    assert (kf.x_px, kf.head_y, kf.feet_y) == (865, 144, 576)
     if provider == "gemini":
         assert (play.category, play.scorer_number, play.assist_number) == ("ASISTENCIA", None, "10")
         assert "#7" not in play.title + play.coach_tip
@@ -155,8 +158,15 @@ def test_same_make_merges_compatible_roles_but_keeps_distinct_baskets_and_defens
                     release_frame=132, scorer_identity_frame=132)
 
     monkeypatch.setattr(pipeline, "_vision_generate_json", vision)
-    plays, stats, _ = _run(game, tmp_path)
+    plays, stats, _, reviewed = _run(game, tmp_path)
     assert sorted(verified) == [104, 105, 110]
+    # One reviewed row per basket: the two scoreboard anchors of F95 count once.
+    assert [(r.scan_secs, r.origin, r.verified, r.basket_points, r.scorer_number, r.assist_number,
+             r.make_frame, r.play_id) for r in reviewed] == [
+        ([104, 105], "MARCADOR", True, 2, "7", "10", 95, "P1_01"),
+        ([110], "JUGADA", True, 1, "7", None, 140, "P1_02"),
+        ([119], "JUGADA", False, 0, None, None, None, "P1_03"),
+    ]
     assert [(p.category, p.scorer_number, p.assist_number) for p in plays] == [
         ("DOBLE", "7", "10"), ("TIRO_LIBRE", "7", None), ("DEFENSA", None, None),
     ]
@@ -188,7 +198,7 @@ def test_second_search_preserves_first_role_and_cannot_join_different_makes(
                     assist_number="10", pass_leads_to_made_shot=True)
 
     monkeypatch.setattr(pipeline, "_vision_generate_json", vision)
-    plays, stats, _ = _run(game, tmp_path)
+    plays, stats, _, _ = _run(game, tmp_path)
     assert verifications == 2 and len(plays) == 1
     assert plays[0].scorer_number == "7" and stats[0].points == 2
     assert stats[1].assists == (1 if second_make == 72 else 0)
@@ -247,13 +257,43 @@ def test_no_basket_coaching_play_keeps_located_participants(game, tmp_path, monk
             return {"scoreboard_increments_yt_sec": [], "notable_hustle_yt_sec": [104]}
         if "Locate the action" in prompt:
             return dict(include_clip=True, category="MEJORAR", title="Tiro forzado", release_yt_sec=103,
-                        player_numbers=["7"], keyframes=[dict(t_sec=10, player_number="7", x_px=500,
-                                                              head_y=240, feet_y=400)])
+                        player_numbers=["7"], keyframes=[dict(tile_idx=11, player_number="7", x=240,
+                                                              head_y=54, feet_y=216)])
         return dict(basket_points=0, make_frame=None)
 
     monkeypatch.setattr(pipeline, "_vision_generate_json", vision)
-    plays, stats, _ = _run(game, tmp_path)
+    plays, stats, _, _ = _run(game, tmp_path)
     play, = plays
     assert play.category == "MEJORAR" and play.player_numbers == ["7"] and play.keyframes
     assert (play.scorer_number, play.assist_number, play.basket_points) == (None, None, 0)
     assert [(s.points, s.assists) for s in stats] == [(0, 0), (0, 0)]
+
+
+def test_discarded_teammate_basket_is_listed_and_bad_keyframes_do_not_fail_the_job(
+    game, tmp_path, monkeypatch,
+):
+    def vision(settings, stage, prompt, images):
+        if stage == "scan":
+            return {"scoreboard_increments_yt_sec": [104], "notable_hustle_yt_sec": [112]}
+        if "Locate the action" in prompt:
+            if "around YT 112s" in prompt:
+                return dict(include_clip=True, category="DEFENSA", title="Cierre", player_numbers=["7"],
+                            keyframes=[
+                                dict(tile_idx=3, player_number="7", x=120.5, head_y=40, feet_y=200),
+                                dict(tile_idx=4, player_number="7", x=120, head_y=40),  # no feet_y
+                                dict(t_sec=2.0, player_number="7", x_px=640, head_y=280, feet_y=420),
+                                dict(tile_idx=12, player_number="7", x=120, head_y=40, feet_y=200),
+                            ])
+            return dict(include_clip=False, possible_scoring=True, release_yt_sec=102, make_yt_sec=103)
+        # Untracked #4 scores: verified, but no clip for the tracked players.
+        return dict(make_frame=95, basket_points=2, scorer_number="4",
+                    release_frame=87, scorer_identity_frame=87)
+
+    monkeypatch.setattr(pipeline, "_vision_generate_json", vision)
+    plays, _, _, reviewed = _run(game, tmp_path)
+    assert [(r.origin, r.basket_points, r.scorer_number, r.included, r.play_id) for r in reviewed] == [
+        ("MARCADOR", 2, "4", False, None),
+        ("JUGADA", 0, None, True, "P1_02"),
+    ]
+    play, = plays
+    assert play.category == "DEFENSA" and len(play.keyframes) == 1

@@ -233,3 +233,22 @@ def test_dynamic_html_and_internal_links(site):
     page = client.get(PREFIX + "/games/demo")
     assert marker not in page.text and r"\u003cb" in page.text and "&lt;b" in page.text
     assert f'href="{PREFIX}/media/demo/Final%201.mp4?download=1"' in page.text
+
+
+def test_reviewed_baskets_table_is_rendered_and_escaped(site):
+    from app.models import CandidateAudit
+
+    client, auth, manager = site
+    key = auth.issue("rita", "web", {"read"})
+    req = AnalyzeGameRequest(source="https://youtu.be/abcdef01234")
+    job = JobState(job_id="demo", title="t", source=req.source, request=req, stage=JobStage.COMPLETED)
+    marker = '<b title="A&B">'
+    job.summary = GameSummary(game_id="demo", title="t", source=req.source, candidate_audit=[
+        CandidateAudit(period="P1", yt_sec=70, yt_timestamp="01:10", origin="MARCADOR",
+                       verified=True, basket_points=2, scorer_number=marker),
+    ])
+    manager.get_job.return_value = job
+    assert _login(client, key).status_code == 303
+    page = client.get(PREFIX + "/games/demo")
+    assert 'id="auditBox"' in page.text and 'id="auditRows"' in page.text
+    assert marker not in page.text and r"<b" in page.text
