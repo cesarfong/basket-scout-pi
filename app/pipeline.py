@@ -1540,7 +1540,8 @@ def summarize_players(
                 continue
             text, ids = item.get("text"), item.get("play_ids")
             if (isinstance(text, str) and 0 < len(text.strip()) <= ITEM_MAX_CHARS
-                    and isinstance(ids, list) and ids and all(i in allowed for i in ids)):
+                    and isinstance(ids, list) and ids
+                    and all(isinstance(i, str) and i in allowed for i in ids)):
                 out.append(text.strip())
         return out
 

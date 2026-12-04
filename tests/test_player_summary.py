@@ -51,6 +51,8 @@ def test_summary_is_grounded_in_each_players_verified_plays(tmp_path, monkeypatc
                  {"text": "Jugada ajena.", "play_ids": ["P4_02"]},
                  {"text": "Id inexistente.", "play_ids": ["P9_99"]},
                  {"text": "x" * 161, "play_ids": ["P2_01"]},
+                 {"text": "Id mal formado.", "play_ids": [{"id": "P2_01"}]},
+                 {"text": "Lista anidada.", "play_ids": [["P2_01"]]},
                  {"text": "Lee bien los espacios.", "play_ids": ["P2_01", "P2_03"]},
              ],
              "improvements": [{"text": "Buscar el pase extra antes de forzar.", "play_ids": ["P2_03"]}]},
