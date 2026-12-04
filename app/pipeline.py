@@ -15,6 +15,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
+from dataclasses import dataclass
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path, PureWindowsPath
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
 from app.config import PROJECT_ROOT, Settings
 from app.models import (
     AnalyzeGameRequest,
+    CandidateAudit,
     GameSummary,
     JobStage,
     PeriodRange,
@@ -551,6 +553,59 @@ def _audit_window(yt_sec: int, yt_offset: float) -> tuple[float, float]:
     return max(0.0, rel_end - 12.0), rel_end
 
 
+# Zoom grid layout shown to the audit model. Keyframes come back in tile space and are
+# mapped to a 1280x720 reference frame of the full video (see PlayerKeyframe).
+ZOOM_COLS, ZOOM_ROWS = 4, 3
+ZOOM_TILES = ZOOM_COLS * ZOOM_ROWS
+ZOOM_TILE_W, ZOOM_TILE_H = 480, 270
+ZOOM_CROP_FRACTION = 0.65
+REF_W, REF_H = 1280, 720
+
+
+@dataclass(frozen=True)
+class ZoomGeometry:
+    """Where the zoom-grid tiles come from in the source video, in space and time."""
+
+    width: int
+    height: int
+    x0: int
+    crop_w: int
+    rel_start: float
+    span: float
+
+    def tile_offset_sec(self, tile_idx: int) -> float:
+        """Seconds from the clip start (== rel_start) at which a tile was sampled."""
+        return tile_idx * self.span / (ZOOM_TILES - 1)
+
+    def tile_to_reference(self, x_tile: float, y_tile: float) -> tuple[float, float]:
+        """Map a pixel inside a 480x270 tile to the 1280x720 reference frame."""
+        x_src = self.x0 + x_tile * self.crop_w / ZOOM_TILE_W
+        y_src = y_tile * self.height / ZOOM_TILE_H
+        return x_src * REF_W / self.width, y_src * REF_H / self.height
+
+
+def zoom_geometry(
+    width: int, height: int, yt_sec: int, yt_offset: float, attack_direction: str
+) -> ZoomGeometry:
+    rel_start, rel_end = _audit_window(yt_sec, yt_offset)
+    crop_w = int(width * ZOOM_CROP_FRACTION)
+    x0 = 0 if attack_direction.upper() == "LEFT" else max(0, width - crop_w)
+    return ZoomGeometry(width, height, x0, crop_w, rel_start, max(1.0, rel_end - rel_start))
+
+
+def _video_size(video_path: Path) -> tuple[int, int]:
+    import cv2
+
+    cap = cv2.VideoCapture(str(video_path))
+    try:
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) if cap.isOpened() else 0
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) if cap.isOpened() else 0
+    finally:
+        cap.release()
+    # Same fallback build_zoom_grid uses when the container does not report a size.
+    return (width, height) if width > 0 and height > 0 else (1280, 720)
+
+
 def build_zoom_grid(
     video_path: Path,
     yt_offset: float,
@@ -558,7 +613,11 @@ def build_zoom_grid(
     attack_direction: str,
     out_path: Path,
 ) -> Path:
-    """Create a 4x3 (12s) 2.5x-zoomed offensive rim sequence around a candidate play."""
+    """Create a 4x3 (12s) offensive-rim sequence around a candidate play.
+
+    Tiles are numbered 0-11 (left to right, top to bottom) so the audit model can report
+    player positions as (tile_idx, x, y) inside one 480x270 tile; see ZoomGeometry.
+    """
     import cv2
     from PIL import Image, ImageDraw
 
@@ -568,31 +627,68 @@ def build_zoom_grid(
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 720
     font = load_cross_platform_font(18, bold=True)
 
-    rel_start, rel_end = _audit_window(yt_sec, yt_offset)
-    span = max(1.0, rel_end - rel_start)
-    crop_w = int(width * 0.65)
-    x0 = 0 if attack_direction.upper() == "LEFT" else max(0, width - crop_w)
-    x1 = x0 + crop_w
+    geom = zoom_geometry(width, height, yt_sec, yt_offset, attack_direction)
+    x1 = geom.x0 + geom.crop_w
 
-    sheet = Image.new("RGB", (1920, 810), (10, 15, 28))
-    for i in range(12):
+    sheet = Image.new("RGB", (ZOOM_COLS * ZOOM_TILE_W, ZOOM_ROWS * ZOOM_TILE_H), (10, 15, 28))
+    for i in range(ZOOM_TILES):
         _cancel_check.get()()
-        t = rel_start + i * (span / 11.0)
+        t = geom.rel_start + geom.tile_offset_sec(i)
         cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * fps))
         ok, frame = cap.read()
         if not ok:
             continue
-        cropped = frame[0:height, x0:x1]
+        cropped = frame[0:height, geom.x0:x1]
         rgb = cv2.cvtColor(cropped, cv2.COLOR_BGR2RGB)
-        tile = Image.fromarray(rgb).resize((480, 270), Image.Resampling.BICUBIC)
+        tile = Image.fromarray(rgb).resize((ZOOM_TILE_W, ZOOM_TILE_H), Image.Resampling.BICUBIC)
         draw = ImageDraw.Draw(tile)
-        draw.rectangle([6, 6, 175, 32], fill=(15, 23, 42))
-        draw.text((10, 9), f"YT {format_mmss(yt_offset + t)}", fill=(56, 189, 248), font=font)
-        r, c = divmod(i, 4)
-        sheet.paste(tile, (c * 480, r * 270))
+        draw.rectangle([6, 6, 205, 32], fill=(15, 23, 42))
+        draw.text((10, 9), f"{i:>2} | YT {format_mmss(yt_offset + t)}", fill=(56, 189, 248), font=font)
+        r, c = divmod(i, ZOOM_COLS)
+        sheet.paste(tile, (c * ZOOM_TILE_W, r * ZOOM_TILE_H))
     cap.release()
     sheet.save(out_path, quality=88)
     return out_path
+
+
+def _number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    out = float(value)
+    return out if math.isfinite(out) else None
+
+
+def tile_keyframes_to_clip(
+    raw_keyframes: object, geom: ZoomGeometry, tracked: set[str]
+) -> list[PlayerKeyframe]:
+    """Convert audit keyframes given in zoom-tile space into clip time + reference pixels.
+
+    Anything incomplete, outside the grid, or about an untracked player is dropped rather
+    than replaced by a default position: no arrow is better than an arrow in the wrong place.
+    """
+    out: list[PlayerKeyframe] = []
+    for k in raw_keyframes if isinstance(raw_keyframes, list) else []:
+        if not isinstance(k, dict):
+            continue
+        number = _norm_jersey(k.get("player_number"))
+        idx, x, head, feet = (_number(k.get(f)) for f in ("tile_idx", "x", "head_y", "feet_y"))
+        if number not in tracked or None in (idx, x, head, feet):
+            continue
+        if (idx != int(idx) or not 0 <= idx < ZOOM_TILES or not 0 <= x <= ZOOM_TILE_W
+                or not 0 <= head < feet <= ZOOM_TILE_H):
+            continue
+        ref_x, ref_head = geom.tile_to_reference(x, head)
+        _, ref_feet = geom.tile_to_reference(x, feet)
+        out.append(
+            PlayerKeyframe(
+                t_sec=geom.tile_offset_sec(int(idx)),
+                player_number=number,
+                x_px=round(ref_x),
+                head_y=round(ref_head),
+                feet_y=round(ref_feet),
+            )
+        )
+    return out
 
 
 def _gemini_retry_delay(retry_after: str | None, attempt: int) -> float:
@@ -785,18 +881,20 @@ def _scan_period_batches(
     n_periods: int,
     on_progress: ProgressCallback,
     interval_sec: float = 3.0,
-) -> tuple[dict[int, str], list[str]]:
+) -> tuple[dict[int, str], list[str], set[int]]:
     """Scan every storyboard sheet of a period in batches with the scan model.
 
-    Returns candidate YouTube seconds mapped to the rim attacked in their batch, plus
-    audit notes. Each batch keeps its own attack direction, so a full-game video that
-    switches rims at halftime is still zoomed on the correct side.
+    Returns candidate YouTube seconds mapped to the rim attacked in their batch, audit
+    notes, and the subset of candidate seconds that were scoreboard increments. Each
+    batch keeps its own attack direction, so a full-game video that switches rims at
+    halftime is still zoomed on the correct side.
     """
     sheet_span = STORYBOARD_TILES_PER_SHEET * interval_sec
     batches = [
         sheets[i : i + SCAN_SHEETS_PER_CALL] for i in range(0, len(sheets), SCAN_SHEETS_PER_CALL)
     ]
     direction_by_sec: dict[int, str] = {}
+    scoreboard_secs: set[int] = set()
     spans: list[tuple[float, float, str]] = []
 
     for b_idx, batch in enumerate(batches):
@@ -829,12 +927,13 @@ def _scan_period_batches(
         if direction not in {"LEFT", "RIGHT"}:
             direction = "RIGHT"
         spans.append((start, end, direction))
-        raw = list(res.get("scoreboard_increments_yt_sec", []) or []) + list(
-            res.get("notable_hustle_yt_sec", []) or []
-        )
-        for sec in raw:
+        increments = list(res.get("scoreboard_increments_yt_sec", []) or [])
+        hustle = list(res.get("notable_hustle_yt_sec", []) or [])
+        for n, sec in enumerate(increments + hustle):
             if isinstance(sec, (int, float)) and not isinstance(sec, bool):
                 direction_by_sec.setdefault(int(sec), direction)
+                if n < len(increments):
+                    scoreboard_secs.add(int(sec))
 
     if request.periods and spans:
         # A single quarter never switches rims mid-period; majority-vote removes noisy flips.
@@ -850,7 +949,7 @@ def _scan_period_batches(
             f"{label} (YT {format_mmss(a)}–{format_mmss(b)}): equipo ataca aro {d}"
             for a, b, d in spans
         ]
-    return direction_by_sec, notes
+    return direction_by_sec, notes, scoreboard_secs
 
 
 def _norm_jersey(value: object) -> str | None:
@@ -945,7 +1044,7 @@ def _audit_with_gemini(
     storyboards: dict[str, list[Path]],
     job_dir: Path,
     on_progress: ProgressCallback,
-) -> tuple[list[PlayEvent], list[PlayerSummaryStats], list[str]]:
+) -> tuple[list[PlayEvent], list[PlayerSummaryStats], list[str], list[CandidateAudit]]:
     """Run two-stage Vision audit (storyboards -> 2.5x zoomed rim verification) via Gemini or Kimi."""
     provider = (settings.vision_provider or "gemini").strip().lower()
     if provider == "kimi":
@@ -973,6 +1072,7 @@ def _audit_with_gemini(
     tracked_numbers = {p.number for p in request.players}
     all_plays: list[PlayEvent] = []
     audit_notes: list[str] = []
+    candidates: list[CandidateAudit] = []
 
     for idx, pinfo in enumerate(period_videos, start=1):
         label = pinfo["label"]
@@ -980,7 +1080,7 @@ def _audit_with_gemini(
         if not sheets:
             continue
 
-        direction_by_sec, scan_notes = _scan_period_batches(
+        direction_by_sec, scan_notes, scoreboard_secs = _scan_period_batches(
             settings,
             request,
             label,
@@ -995,6 +1095,7 @@ def _audit_with_gemini(
         total_cands = len(candidate_secs)
         if not total_cands:
             continue
+        width, height = _video_size(pinfo["path"])
 
         def _audit_one(yt_sec: int) -> dict:
             direction = direction_by_sec[yt_sec]
@@ -1003,13 +1104,23 @@ def _audit_with_gemini(
             stage2_prompt = (
                 "You are an expert youth basketball video scout. Inspect this 4x3 (12s) 2.5x-zoomed sequence "
                 f"from period {label} around YT {format_mmss(yt_sec)} (attacking {direction}).\n"
+                f"The image is a grid of {ZOOM_TILES} tiles, {ZOOM_COLS} columns x {ZOOM_ROWS} rows, "
+                f"each exactly {ZOOM_TILE_W}x{ZOOM_TILE_H} px. Tiles are in time order and numbered "
+                f"0-{ZOOM_TILES - 1} left to right, top to bottom; the number is printed in each "
+                "tile's top-left badge.\n"
                 f"Tracked players:\n{roster_desc}\n\n"
                 "NEVER confuse an assist/pass with a shot made by the tracked player. "
                 "Verify shoes, socks, and jersey number (match by shoes+uniform+socks if the jersey number is partially occluded). "
                 "Set include_clip=true whenever ANY tracked player scores, assists, rebounds, defends, or has a clear coachable moment.\n"
                 "Report who released the made shot (scorer_number) and who delivered the "
                 "assisting pass (assist_number), tracked or not; use null when the frames "
-                "do not clearly show it.\n"
+                "do not clearly show it. Always fill basket_points, scorer_number and "
+                "assist_number, even when include_clip is false (e.g. a teammate's basket).\n"
+                "keyframes locate tracked players only, 2 to 4 per player, in tiles where the "
+                "player is clearly visible: tile_idx is the tile number; x, head_y and feet_y are "
+                f"pixels INSIDE that tile (x 0-{ZOOM_TILE_W}, y 0-{ZOOM_TILE_H}, origin at the "
+                "tile's top-left corner): x is the player's horizontal center, head_y the top of "
+                "the head, feet_y the sneakers. Omit a keyframe rather than guess.\n"
                 "Return JSON:\n"
                 '{\n'
                 '  "include_clip": true/false,\n'
@@ -1020,7 +1131,7 @@ def _audit_with_gemini(
                 '  "basket_points": 0|1|2|3 (value of the made basket in this play, 0 if none),\n'
                 '  "scorer_number": "31" or null,\n'
                 '  "assist_number": "10" or null,\n'
-                '  "keyframes": [{"t_sec": 2.0, "player_number": "31", "x_px": 640, "head_y": 280, "feet_y": 420}]\n'
+                '  "keyframes": [{"tile_idx": 5, "player_number": "31", "x": 212, "head_y": 96, "feet_y": 171}]\n'
                 '}'
             )
             return _vision_generate_json(settings, "audit", stage2_prompt, [zoom_path])
@@ -1045,29 +1156,34 @@ def _audit_with_gemini(
 
         for c_idx, yt_sec in enumerate(candidate_secs, start=1):
             res = stage2_results[yt_sec]
+            roles = resolve_attribution(res, tracked_numbers)
+            candidate = CandidateAudit(
+                period=label,
+                yt_sec=yt_sec,
+                yt_timestamp=format_mmss(yt_sec),
+                origin="MARCADOR" if yt_sec in scoreboard_secs else "JUGADA",
+                basket_points=roles["basket_points"],
+                scorer_number=roles["scorer_number"],
+                assist_number=roles["assist_number"],
+                player_numbers=roles["player_numbers"],
+            )
+            candidates.append(candidate)
             if not res.get("include_clip", False):
                 continue
 
             clip_start, rel_end = _audit_window(yt_sec, pinfo["yt_offset"])
-            kfs = [
-                PlayerKeyframe(
-                    t_sec=float(k.get("t_sec", 2.0)),
-                    player_number=str(k.get("player_number", request.players[0].number)),
-                    x_px=int(k.get("x_px", 640)),
-                    head_y=int(k.get("head_y", 280)),
-                    feet_y=int(k.get("feet_y", 420)),
-                )
-                for k in res.get("keyframes", [])
-            ]
-            roles = resolve_attribution(res, tracked_numbers)
+            geom = zoom_geometry(width, height, yt_sec, pinfo["yt_offset"], direction_by_sec[yt_sec])
+            kfs = tile_keyframes_to_clip(res.get("keyframes"), geom, tracked_numbers)
             if roles["basket_points"] and roles["scorer_number"] is None:
                 audit_notes.append(
                     f"{label} YT {format_mmss(yt_sec)}: canasta sin anotador verificado; "
                     "no suma puntos a nadie."
                 )
+            play_id = f"{label}_{c_idx:02d}"
+            candidate.included, candidate.play_id = True, play_id
             all_plays.append(
                 PlayEvent(
-                    play_id=f"{label}_{c_idx:02d}",
+                    play_id=play_id,
                     period=label,
                     yt_sec=yt_sec,
                     yt_timestamp=format_mmss(yt_sec),
@@ -1087,7 +1203,7 @@ def _audit_with_gemini(
             )
 
     stats = compute_player_stats(request.players, all_plays, len(period_videos))
-    return all_plays, stats, audit_notes
+    return all_plays, stats, audit_notes, candidates
 
 
 def _interpolate_keyframe(
@@ -1179,6 +1295,7 @@ def render_annotated_clips(
         kfs_by_player: dict[str, list[PlayerKeyframe]] = {}
         for kf in play.keyframes:
             kfs_by_player.setdefault(kf.player_number, []).append(kf)
+        sx, sy = w / REF_W, h / REF_H  # keyframes live in the 1280x720 reference frame
 
         f_idx = 0
         while True:
@@ -1195,7 +1312,7 @@ def render_annotated_clips(
                 pos = _interpolate_keyframe(kfs, t_rel)
                 if not pos:
                     continue
-                x_px, head_y, feet_y = pos
+                x_px, head_y, feet_y = round(pos[0] * sx), round(pos[1] * sy), round(pos[2] * sy)
                 bgr = player_colors.get(p_num, (60, 210, 255))
                 pulse = int(4 * math.sin(t_rel * 6.0))
                 cv2.ellipse(frame, (x_px, feet_y), (32, 11), 0, 0, 360, bgr, 3)
@@ -1302,6 +1419,61 @@ def render_annotated_clips(
     return master_name
 
 
+PREVIEW_FILENAME = "preview_alineacion.jpg"
+PREVIEW_PANELS = 4
+
+
+def _preview_frame_time(play: PlayEvent) -> float:
+    """Middle keyframe time: where the arrow is pinned to a real audit observation."""
+    times = sorted(k.t_sec for k in play.keyframes)
+    return times[len(times) // 2]
+
+
+def build_alignment_preview(plays: list[PlayEvent], ann_dir: Path) -> str | None:
+    """Grab annotated frames at keyframe times into one JPG (up to 2x2) to eyeball arrow alignment.
+
+    Reads the final annotated clips, so the check covers exactly what the coach will see.
+    """
+    import cv2
+    from PIL import Image, ImageDraw
+
+    with_arrows = [p for p in plays if p.keyframes and p.clip_filename]
+    if not with_arrows:
+        return None
+    step = max(1, len(with_arrows) / PREVIEW_PANELS)
+    chosen = [with_arrows[int(i * step)] for i in range(min(PREVIEW_PANELS, len(with_arrows)))]
+
+    panel_w, panel_h = 960, 540
+    cols = min(2, len(chosen))
+    rows = math.ceil(len(chosen) / cols)
+    sheet = Image.new("RGB", (cols * panel_w, rows * panel_h), (10, 15, 28))
+    font = load_cross_platform_font(22, bold=True)
+    for i, play in enumerate(chosen):
+        _cancel_check.get()()
+        t = _preview_frame_time(play)
+        cap = cv2.VideoCapture(str(ann_dir / play.clip_filename))
+        try:
+            fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * fps))
+            ok, frame = cap.read()
+        finally:
+            cap.release()
+        if not ok:
+            continue
+        panel = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)).resize(
+            (panel_w, panel_h), Image.Resampling.BILINEAR
+        )
+        draw = ImageDraw.Draw(panel)
+        players = " ".join(sorted({f"#{k.player_number}" for k in play.keyframes}))
+        caption = f"{play.play_id} | YT {play.yt_timestamp} | +{t:.1f}s | {players}"
+        draw.rectangle([0, panel_h - 38, panel_w, panel_h], fill=(15, 23, 42))
+        draw.text((12, panel_h - 33), caption, fill=(255, 210, 60), font=font)
+        r, c = divmod(i, cols)
+        sheet.paste(panel, (c * panel_w, r * panel_h))
+    sheet.save(ann_dir / PREVIEW_FILENAME, quality=85)
+    return PREVIEW_FILENAME
+
+
 def run_full_pipeline(
     job_id: str,
     request: AnalyzeGameRequest,
@@ -1314,7 +1486,7 @@ def run_full_pipeline(
 
     period_videos = prepare_period_videos(request, job_dir, settings, on_progress)
     storyboards = build_storyboards(period_videos, job_dir, on_progress)
-    plays, stats, notes = _audit_with_gemini(
+    plays, stats, notes, candidates = _audit_with_gemini(
         settings, request, period_videos, storyboards, job_dir, on_progress
     )
     youtube_id = extract_youtube_id(request.source)
@@ -1322,6 +1494,7 @@ def run_full_pipeline(
         period_videos, request.players, plays, job_dir, settings.ffmpeg_bin, on_progress,
         youtube_source=youtube_id is not None,
     )
+    preview_name = build_alignment_preview(plays, job_dir / "clips_annotated")
 
     return GameSummary(
         game_id=job_id,
@@ -1332,5 +1505,7 @@ def run_full_pipeline(
         player_stats=stats,
         plays=plays,
         scoring_audit_notes=notes,
+        candidate_audit=candidates,
         master_video_filename=master_name,
+        preview_filename=preview_name,
     )

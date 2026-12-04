@@ -153,6 +153,8 @@ def _compact_summary_dict(summary, base_url: str | None, job_id: str) -> dict:
         data["master_video_url"] = (
             f"{base_url}/media/{job_id}/{summary.master_video_filename}"
         )
+    if summary.preview_filename:
+        data["preview_url"] = f"{base_url}/media/{job_id}/{summary.preview_filename}"
     for play in data.get("plays", []):
         if play.get("clip_filename"):
             play["clip_url"] = f"{base_url}/media/{job_id}/{play['clip_filename']}"

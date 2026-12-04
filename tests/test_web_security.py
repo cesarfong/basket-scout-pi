@@ -194,3 +194,37 @@ def test_dynamic_html_and_internal_links(site):
     page = client.get(PREFIX + "/games/demo")
     assert marker not in page.text and r"\u003cb" in page.text and "&lt;b" in page.text
     assert f'href="{PREFIX}/media/demo/Final%201.mp4?download=1"' in page.text
+
+
+def test_alignment_preview_and_candidate_audit_on_dashboard(site):
+    from app.models import CandidateAudit
+    from app.pipeline import PREVIEW_FILENAME
+
+    client, auth, manager = site
+    key = auth.issue("rita", "web", {"read"})
+    folder = manager.settings.data_dir / "jobs" / "demo" / "clips_annotated"
+    folder.mkdir(parents=True)
+    (folder / PREVIEW_FILENAME).write_bytes(b"\xff\xd8jpeg")
+    (folder / "other.jpg").write_bytes(b"\xff\xd8jpeg")
+    req = AnalyzeGameRequest(source="https://youtu.be/abcdef01234")
+    job = JobState(job_id="demo", title="t", source=req.source, request=req, stage=JobStage.COMPLETED)
+    marker = '<b title="A&B">'
+    job.summary = GameSummary(
+        game_id="demo", title="t", source=req.source, preview_filename=PREVIEW_FILENAME,
+        candidate_audit=[CandidateAudit(period="P1", yt_sec=70, yt_timestamp="01:10",
+                                        origin="MARCADOR", basket_points=2, scorer_number=marker)],
+    )
+    manager.get_job.return_value = job
+    assert _login(client, key).status_code == 303
+
+    r = client.get(f"{PREFIX}/media/demo/{PREVIEW_FILENAME}")
+    assert (r.status_code, r.headers["content-type"]) == (200, "image/jpeg")
+    assert client.get(PREFIX + "/media/demo/other.jpg").status_code == 404
+
+    page = client.get(PREFIX + "/games/demo")
+    assert f'src="{PREFIX}/media/demo/{PREVIEW_FILENAME}"' in page.text
+    assert 'id="auditRows"' in page.text
+    assert marker not in page.text and r"<b" in page.text
+
+    job.summary = job.summary.model_copy(update={"preview_filename": None})
+    assert "Verificación de flechas" not in client.get(PREFIX + "/games/demo").text

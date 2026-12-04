@@ -19,6 +19,7 @@ from app.auth import Credentials, Principal
 from app.config import Settings
 from app.jobs import JobManager
 from app.models import AnalyzeGameRequest
+from app.pipeline import PREVIEW_FILENAME
 from app.templates import render_game_dashboard, render_home_page, render_login
 
 
@@ -156,13 +157,17 @@ def register_web(app: FastAPI, cfg: Settings, manager: JobManager, auth: Credent
 
     @site.api_route("/media/{job_id}/{filename}", methods=["GET", "HEAD"])
     def media(job_id: str, filename: str, download: bool = False) -> FileResponse:
-        if not re.fullmatch(r"[\w -][\w .-]{0,200}\.mp4", filename, re.IGNORECASE):
+        if filename == PREVIEW_FILENAME:
+            media_type = "image/jpeg"
+        elif re.fullmatch(r"[\w -][\w .-]{0,200}\.mp4", filename, re.IGNORECASE):
+            media_type = "video/mp4"
+        else:
             raise HTTPException(404)
         root = cfg.data_dir.resolve() / "jobs"
         path = root / _job_id(job_id) / "clips_annotated" / filename
         if path.resolve() != path or not path.is_file():
             raise HTTPException(404)
-        return FileResponse(path, media_type="video/mp4", filename=filename if download else None)
+        return FileResponse(path, media_type=media_type, filename=filename if download else None)
 
     @site.post("/web/games")
     def submit(req: AnalyzeGameRequest) -> dict:

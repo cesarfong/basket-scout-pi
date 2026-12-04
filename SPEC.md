@@ -46,17 +46,20 @@ Cuando se sube un período completo (10–15 min) a un LLM web convencional, ocu
   - `notable_hustle_yt_sec`: jugadas clave de rebote, defensa o errores corregibles.
 
 ### Fase 4 — Auditoría Frame-a-Frame con Zoom 2.5x (`GEMINI_AUDIT_MODEL`)
-- Para cada segundo candidato se genera una grilla `3x3` (`1920x1080`) con zoom 2.5x sobre la mitad ofensiva correspondiente.
-- `GEMINI_AUDIT_MODEL` evalúa los 9 frames junto al roster multi-jugador y devuelve:
+- Para cada segundo candidato se genera una grilla `4x3` (`1920x810`) con los 12 s previos sobre la mitad ofensiva correspondiente (recorte del 65% del ancho, cada cuadro de `480x270`). Cada cuadro lleva su número (`0`–`11`) y su `YT MM:SS`.
+- `GEMINI_AUDIT_MODEL` evalúa los 12 cuadros junto al roster multi-jugador y devuelve:
   - Categoría (`DOBLE`, `TRIPLE`, `ASISTENCIA`, `REBOTE`, `DEFENSA`, `MEJORAR`).
-  - `player_numbers` involucrados, `is_direct_points`, `is_assist`, `title`, `coach_tip` y `keyframes` (`t_sec`, `player_number`, `x_px`, `head_y`, `feet_y`).
+  - `player_numbers` involucrados, `basket_points`, `scorer_number`, `assist_number`, `title`, `coach_tip` y `keyframes`.
+  - Los `keyframes` vienen en el espacio de la grilla: `tile_idx` y `x`, `head_y`, `feet_y` en píxeles dentro de ese cuadro de `480x270`. El código los convierte a tiempo del clip (`t_sec = tile_idx × span / 11`) y a un marco de referencia de `1280x720` del video completo (`x = x0 + x·crop_w/480`, `y = y·alto/270`). Se descartan los keyframes incompletos, fuera de la grilla o de jugadores no seguidos; nunca se inventa una posición por defecto.
+- Todos los candidatos revisados quedan en `summary.candidate_audit` (período, `YT`, origen `MARCADOR`/`JUGADA`, puntos, anotador, asistente, si se convirtió en clip), también las canastas de compañeros que no generan clip.
 
 ### Fase 5 — Corte, Anotación Visual y Master MP4
 - `FFmpeg` corta cada jugada (12 s por defecto). Para YouTube se conserva la fuente de mayor calidad para el análisis y se dibujan las anotaciones en la salida de 720p.
 - `OpenCV + Pillow` dibuja por frame:
   - Banner superior estilo TV sin solapamientos (badge de categoría, título, tip `Entrenador:`, período y `YT MM:SS`).
-  - Flecha pulsante con dorsal (`#XX`) y elipse en el piso interpolada linealmente entre keyframes para cada jugador presente en la jugada.
+  - Flecha pulsante con dorsal (`#XX`) y elipse en el piso interpolada linealmente entre keyframes para cada jugador presente en la jugada; las coordenadas de referencia (`1280x720`) se escalan al tamaño real del clip.
 - Se codifica con `libx264` + audio original `aac` y se concatena `Resumen_Anotado.mp4`.
+- `preview_alineacion.jpg`: hasta 4 cuadros (2x2) de los clips anotados en el keyframe central de cada jugada, para verificar a simple vista que la flecha cae sobre el jugador. Se muestra en el dashboard (`summary.preview_filename`) y el MCP entrega `preview_url`.
 
 ### Fase 6 — Entrega Desacoplada (MCP + FastAPI)
 - **FastAPI (`/games/{job_id}`):** Dashboard interactivo con selector multi-jugador (`Todos`, `#10 ...`), KPIs, reproductor HTML5 con soporte de seeking (`FileResponse`) y descarga directa de MP4.
