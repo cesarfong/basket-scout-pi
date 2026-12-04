@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from app import version
 from app.auth import Credentials
 from app.config import Settings
 from app.main import create_app
@@ -56,16 +57,23 @@ def _client(app, **kwargs):
         yield client
 
 
-def test_health_and_home_page(tmp_path: Path) -> None:
+def test_health_and_home_page(tmp_path: Path, monkeypatch) -> None:
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    git_output = {
+        ("rev-parse", "HEAD"): commit,
+        ("status", "--porcelain", "--untracked-files=no"): " M app/main.py",
+    }
+    monkeypatch.setattr(version, "_git", lambda *args: git_output[args])
+
     app = create_app(_test_settings(tmp_path))
     with _client(app) as client:
         r_health = client.get("/api/health")
         assert r_health.status_code == 200
         health = r_health.json()
         assert health["status"] == "ok"
-        assert re.fullmatch(r"[0-9a-f]{40}", health["commit"])
-        assert health["commit_short"] == health["commit"][:7]
-        assert isinstance(health["dirty"], bool)
+        assert health["commit"] == commit
+        assert health["commit_short"] == commit[:7]
+        assert health["dirty"] is True
         assert health["started_at"]
 
         r_home = client.get("/")
