@@ -5,6 +5,8 @@ Servidor agnóstico (funciona igual en **Windows** y **Linux / Raspberry Pi 5 AR
 - **MCP Server (`/mcp`)**: Recibe el link de YouTube + jugadores por analizar (`analyze_game`), reporta el progreso en vivo (`get_job_status`) y entrega el resumen verificado sin cargar videos ni imágenes en el chat (`get_game_summary`).
 - **FastAPI Web Dashboard (`/games/{job_id}`)**: Interfaz web con reproductor HTML5 para ver cada clip MP4 anotado (títulos, flecha de seguimiento, aro en el piso), filtro multi-jugador y descarga directa para WhatsApp.
 
+Si un análisis falla o se cancela, **Reanudar con los datos originales** conserva el mismo enlace y reutiliza los períodos preparados, los storyboards por período, los lotes escaneados, las jugadas auditadas y los clips terminados. La unidad interrumpida se vuelve a procesar. **Empezar desde cero** permite editar los datos y crea otro análisis sin modificar el anterior. Los análisis anteriores a esta función no tienen puntos de guardado. **Editar título** cambia el nombre en el historial y el resumen sin volver a procesar el video.
+
 ---
 
 ## 1. Configuración rápida (Windows y Linux / Raspberry Pi 5)

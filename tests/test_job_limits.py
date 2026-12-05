@@ -85,6 +85,76 @@ def test_executor_rejection_creates_no_orphan(cfg):
     assert not list(manager.jobs_root.iterdir())
 
 
+def test_resume_respects_capacity_and_rejects_legacy_jobs(cfg, monkeypatch):
+    manager = jobs.JobManager(cfg)
+    # Leave jobs queued so capacity and duplicate submissions are deterministic.
+    monkeypatch.setattr(manager._executor, "submit", lambda *args: None)
+    req = AnalyzeGameRequest(source=URL)
+    stopped = manager.cancel(manager.submit(req).job_id)
+    waiting = [manager.submit(req) for _ in range(3)]
+    with pytest.raises(jobs.JobCapacityError):
+        manager.resume(stopped.job_id)
+    assert manager.get_job(stopped.job_id).stage == JobStage.CANCELLED
+    manager.cancel(waiting[0].job_id)
+    assert manager.resume(stopped.job_id).stage == JobStage.QUEUED
+    assert manager.queue_positions() == {waiting[1].job_id: 1, waiting[2].job_id: 2, stopped.job_id: 3}
+    with pytest.raises(jobs.JobResumeError):
+        manager.resume(stopped.job_id)
+    old = manager.get_job(waiting[0].job_id)
+    old.supports_resume = False
+    manager.save_job(old)
+    with pytest.raises(jobs.JobResumeError):
+        manager.resume(old.job_id)
+
+
+def test_resume_after_render_failure_and_rename_without_reanalysis(cfg, monkeypatch):
+    manager = jobs.JobManager(cfg)
+    renders, audits = [], []
+    rendering, release = threading.Event(), threading.Event()
+    req = AnalyzeGameRequest(source=URL)
+    monkeypatch.setattr(pipeline, "prepare_period_videos", lambda *args: [])
+    monkeypatch.setattr(pipeline, "build_storyboards", lambda *args: {})
+
+    def audit(settings, request, videos, boards, job_dir, progress):
+        audits.append(job_dir.name)
+        return [], [], ["revisado"], []
+
+    def render(videos, players, plays, job_dir, *args, **kwargs):
+        renders.append(job_dir.name)
+        if len(renders) == 1:
+            raise RuntimeError("render failed")
+        if len(renders) == 2:
+            rendering.set()
+            assert release.wait(5)
+
+    monkeypatch.setattr(pipeline, "_audit_with_gemini", audit)
+    monkeypatch.setattr(pipeline, "render_annotated_clips", render)
+    try:
+        jid = manager.submit(req).job_id
+        manager._executor.submit(lambda: None).result(5)
+        assert manager.get_job(jid).stage == JobStage.FAILED
+        assert manager.resume(jid).job_id == jid
+        assert rendering.wait(5)
+        with pytest.raises(jobs.JobResumeError):
+            manager.resume(jid)
+        manager.rename(jid, "Final")
+        release.set()
+        manager._executor.submit(lambda: None).result(5)
+        state = manager.get_job(jid)
+        assert state.stage == JobStage.COMPLETED and state.error is None
+        assert state.title == state.request.title == state.summary.title == "Final"
+        assert state.summary.scoring_audit_notes == ["revisado"]
+        fresh = manager.submit(state.request).job_id
+        manager._executor.submit(lambda: None).result(5)
+        assert fresh != jid and audits == [jid, fresh] and renders == [jid, jid, fresh]
+        manager.rename(jid, "Semifinal")
+        assert manager.get_job(jid).summary.title == "Semifinal"
+        assert manager.get_job(fresh).title == "Final"
+    finally:
+        release.set()
+        manager._executor.shutdown()
+
+
 def test_cancel_reaps_active_media_process(cfg, monkeypatch):
     manager = jobs.JobManager(cfg)
     launched, children = threading.Event(), []

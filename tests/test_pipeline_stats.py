@@ -305,6 +305,64 @@ def audit_media_stub(monkeypatch):
     monkeypatch.setattr(pipeline, "_verify_bursts", lambda *args: {"basket_points": 0})
 
 
+def test_resume_audit_keeps_finished_batches_and_candidates(tmp_path, monkeypatch, audit_media_stub):
+    sheets = [tmp_path / f"{i}.jpg" for i in range(3)]
+    scans, moments = [], []
+
+    def scan(settings, stage, prompt, batch):
+        assert stage == "scan"
+        scans.append(batch)
+        if len(scans) == 2:
+            raise RuntimeError("scan interrupted")
+        return {"notable_hustle_yt_sec": [10 if batch[0] == sheets[0] else 130]}
+
+    finished = Event()
+    def candidate(settings, video, label, sec, *args):
+        moments.append(sec)
+        if sec == 10:
+            finished.set()
+        elif moments.count(130) == 1:
+            assert finished.wait(5)
+            raise RuntimeError("audit interrupted")
+        return pipeline._Audited(dict(yt_sec=sec, yt_timestamp=str(sec), keyframes=[],
+                                      basket_points=0, scorer_number=None, assist_number=None),
+                                 False, None, None)
+
+    monkeypatch.setattr(pipeline, "_vision_generate_json", scan)
+    monkeypatch.setattr(pipeline, "_audit_candidate", candidate)
+    args = (_settings(tmp_path), AnalyzeGameRequest(source="game.mp4"),
+            [{"label": "P1", "path": tmp_path / "game.mp4", "yt_offset": 0}],
+            {"P1": sheets}, tmp_path, lambda *args: None)
+    with pytest.raises(RuntimeError, match="scan interrupted"):
+        pipeline._audit_with_gemini(*args)
+    with pytest.raises(RuntimeError, match="audit interrupted"):
+        pipeline._audit_with_gemini(*args)
+    _, _, _, reviewed = pipeline._audit_with_gemini(*args)
+    assert scans == [sheets[:2], sheets[2:], sheets[2:]]
+    assert sorted(moments) == [10, 130, 130]
+    assert [r.yt_sec for r in reviewed] == [10, 130]
+
+
+def test_resume_retries_invalid_included_event(tmp_path, monkeypatch, audit_media_stub):
+    from pydantic import ValidationError
+
+    replies = iter([None, "Buen rebote"])
+    def vision(settings, stage, prompt, images):
+        if stage == "scan":
+            return {"notable_hustle_yt_sec": [10]}
+        return {"include_clip": True, "category": "REBOTE", "title": next(replies)}
+
+    monkeypatch.setattr(pipeline, "build_zoom_grid", lambda *args: None)
+    monkeypatch.setattr(pipeline, "_vision_generate_json", vision)
+    args = (_settings(tmp_path), AnalyzeGameRequest(source="game.mp4"),
+            [{"label": "P1", "path": tmp_path / "game.mp4", "yt_offset": 0}],
+            {"P1": [tmp_path / "sheet.jpg"]}, tmp_path, lambda *args: None)
+    with pytest.raises(ValidationError, match="title"):
+        pipeline._audit_with_gemini(*args)
+    plays, *_ = pipeline._audit_with_gemini(*args)
+    assert [p.title for p in plays] == ["Buen rebote"]
+
+
 def test_scan_and_audit_progress_stays_monotonic_across_periods(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audit_media_stub,
 ) -> None:
@@ -349,7 +407,9 @@ def test_youtube_cache_persists_and_restores_actual_offset(
     )
     job1 = tmp_path / "jobs" / "job1"
     out_full = pipeline.prepare_period_videos(req_full, job1, _settings(tmp_path), lambda *a: None)
-    assert out_full == [{"label": "P1", "path": cached_p1, "yt_offset": 96.5}]
+    pinned = job1 / "downloads" / "P1_100_200.mp4"
+    assert out_full == [{"label": "P1", "path": pinned, "yt_offset": 96.5}]
+    assert pinned.read_bytes() == cached_p1.read_bytes()
 
     # P2 either used a different video policy or included adjacent segments.
     cached_p2 = cache_dir / "300_400.mp4"
@@ -397,8 +457,8 @@ def test_youtube_cache_persists_and_restores_actual_offset(
     job2 = tmp_path / "jobs" / "job2"
     out_partial = pipeline.prepare_period_videos(req_partial, job2, _settings(tmp_path), lambda *a: None)
     assert out_partial == [
-        {"label": "P1", "path": cached_p1, "yt_offset": 96.5},
-        {"label": "P2", "path": cached_p2, "yt_offset": 294.25},
+        {"label": "P1", "path": job2 / "downloads" / "P1_100_200.mp4", "yt_offset": 96.5},
+        {"label": "P2", "path": job2 / "downloads" / "P2_300_400.mp4", "yt_offset": 294.25},
     ]
     assert pipeline._read_cached_offset(cached_p2) == 294.25
     assert json.loads(cached_p2.with_suffix(".json").read_text())["height"] == 1080
@@ -564,5 +624,8 @@ def test_refresh_cache_deletes_cached_period_and_redownloads(
         refresh_cache=True,
     )
     out = pipeline.prepare_period_videos(req, tmp_path / "jobs" / "job2", _settings(tmp_path), lambda *a: None)
-    assert out == [{"label": "P1", "path": cached_p1, "yt_offset": 99.0}]
+    assert out == [{"label": "P1", "path": tmp_path / "jobs/job2/downloads/P1_100_200.mp4", "yt_offset": 99.0}]
     assert cached_p1.read_bytes() == b"new-mp4-bytes"
+    cached_p1.unlink()
+    assert pipeline.prepare_period_videos(req, tmp_path / "jobs/job2", _settings(tmp_path), lambda *a: None) == out
+    assert not cached_p1.exists() and out[0]["path"].read_bytes() == b"new-mp4-bytes"

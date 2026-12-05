@@ -115,6 +115,32 @@ const safeColor = (s) => /^#[0-9a-f]{6}$/i.test(s) ? s : "#ffd23c";
 const webFetch = (url, options) => fetch(WEB_PREFIX + url, {
   ...options, headers: {...options.headers, "X-CSRF-Token": document.querySelector('meta[name="csrf-token"]').content}
 });
+document.querySelectorAll("[data-resume], [data-rename]").forEach((btn) => btn.addEventListener("click", async () => {
+  const resume = btn.hasAttribute("data-resume");
+  const id = resume ? btn.dataset.resume : btn.dataset.rename;
+  const options = {method: resume ? "POST" : "PATCH"};
+  if (!resume) {
+    const title = window.prompt("Nuevo título del análisis:", btn.dataset.title);
+    if (title === null) return;
+    if (!title.trim() || title.trim().length > 200) {
+      alert("Escribe un título de entre 1 y 200 caracteres."); return;
+    }
+    options.headers = {"Content-Type": "application/json"};
+    options.body = JSON.stringify({title: title.trim()});
+  }
+  btn.disabled = true;
+  try {
+    const res = await webFetch("/web/games/" + encodeURIComponent(id) + (resume ? "/resume" : "/title"), options);
+    if (res.ok) {
+      if (resume) window.location.href = WEB_PREFIX + "/games/" + encodeURIComponent(id);
+      else location.reload();
+      return;
+    }
+    const data = await res.json().catch(() => ({}));
+    alert(typeof data.detail === "string" ? data.detail : "No se pudo actualizar el análisis.");
+  } catch (e) { alert("No hay conexión con el servidor de Basket Scout."); }
+  btn.disabled = false;
+}));
 function relTime(iso) {
   const d = new Date(iso);
   if (isNaN(d)) return "";
@@ -458,11 +484,6 @@ $("newGameForm").addEventListener("submit", (e) => {
 });
 
 // ---- history
-document.querySelectorAll("[data-retry]").forEach((b) => b.addEventListener("click", (e) => {
-  e.preventDefault();
-  const req = DATA.retry[b.dataset.retry];
-  if (req) postGame(req, b);
-}));
 async function jobAction(btn, url, method, failMsg) {
   btn.disabled = true;
   try {
@@ -538,7 +559,7 @@ def _job_card(job: JobState, queue_pos: int | None, prefix: str) -> str:
             f'{attr}="{jid}" data-title="{_e(job.title)}">{text}</button>'
         )
 
-    edit = f'<a class="small" style="font-weight:600;text-decoration:none" href="{_e(prefix)}/?from={url_id}">Editar</a>'
+    edit = f'<a class="small" style="font-weight:600;text-decoration:none" href="{_e(prefix)}/?from={url_id}">Reanalizar</a>'
     delete = action("data-delete", "Eliminar", "color:var(--err)")
     card_class = "job-card"
 
@@ -554,7 +575,7 @@ def _job_card(job: JobState, queue_pos: int | None, prefix: str) -> str:
         color = "#fca5a5" if job.stage == JobStage.FAILED else "var(--muted)"
         detail = f'<span class="small job-err" style="color:{color}" title="{_e(err)}">{_e(err)}</span>'
         badge = "b-err" if job.stage == JobStage.FAILED else "b-queue"
-        actions = [action("data-retry", "Reintentar"), edit, delete]
+        actions = [edit, delete]
     elif job.stage == JobStage.QUEUED:
         pos = f"Posición {queue_pos} en la cola" if queue_pos else "En cola"
         detail = f'<span class="small muted">{_e(pos)}</span>'
@@ -568,6 +589,7 @@ def _job_card(job: JobState, queue_pos: int | None, prefix: str) -> str:
         )
         badge, actions = "b-run", [edit, action("data-cancel", "Cancelar", "color:var(--err)")]
 
+    actions.insert(1, action("data-rename", "Editar título"))
     return (
         f'<div class="{card_class}" data-search="{_e(search)}"><div class="job-top">'
         f'<a href="{_e(prefix)}/games/{url_id}" style="color:var(--text);font-weight:700;text-decoration:none">{_e(job.title)}</a>'
@@ -578,12 +600,10 @@ def _job_card(job: JobState, queue_pos: int | None, prefix: str) -> str:
 
 def render_home_page(
     jobs: list[JobState], public_base_url: str, prefill: JobState | None = None,
-    *, prefix: str = "", csrf: str = "", nonce: str = ""
+    *, queue_positions: dict[str, int], prefix: str = "", csrf: str = "", nonce: str = ""
 ) -> str:
     """Render the home page with the game form (optionally pre-filled from a past job) and history."""
-    queued = sorted((j for j in jobs if j.stage == JobStage.QUEUED), key=lambda j: j.created_at)
-    queue_pos = {j.job_id: i for i, j in enumerate(queued, start=1)}
-    cards = "\n".join(_job_card(j, queue_pos.get(j.job_id), prefix) for j in jobs)
+    cards = "\n".join(_job_card(j, queue_positions.get(j.job_id), prefix) for j in jobs)
     if not cards:
         cards = '<p class="muted" style="margin:0">Aún no hay partidos. Envía el primero aquí o desde Claude con <code>analyze_game</code>.</p>'
     search_html = (
@@ -595,7 +615,6 @@ def render_home_page(
 
     data = {
         "defaultPlayer": default_sample_player().model_dump(),
-        "retry": {j.job_id: j.request.model_dump() for j in jobs if j.stage in _STOPPED_STAGES},
         "prefill": prefill.request.model_dump() if prefill else None,
     }
     prefill_note = (
@@ -605,6 +624,11 @@ def render_home_page(
         if prefill
         else ""
     )
+    if prefill and prefill.stage in _STOPPED_STAGES:
+        prefill_note = _resume_control(prefill) + (
+            '<p class="small soft">Para empezar desde cero, revisa los datos y envía el formulario. '
+            'Se creará otro análisis.</p>'
+        )
 
     body = f"""
 <main class="wrap">
@@ -754,6 +778,18 @@ def _failed_step_index(pct: int) -> int:
     return 3
 
 
+def _resume_control(job: JobState) -> str:
+    if not job.supports_resume:
+        return '<span class="small soft">Este análisis anterior no tiene puntos de guardado.</span>'
+    return (f'<button type="button" class="btn btn-primary" data-resume="{_e(job.job_id)}">'
+            'Reanudar con los datos originales</button>')
+
+
+def _rename_control(job: JobState) -> str:
+    return (f'<button type="button" class="btn" data-rename="{_e(job.job_id)}" '
+            f'data-title="{_e(job.title)}">Editar título</button>')
+
+
 def _render_progress_page(job: JobState, prefix: str, csrf: str, nonce: str) -> str:
     failed = job.stage in _STOPPED_STAGES
     if failed:
@@ -797,8 +833,8 @@ def _render_progress_page(job: JobState, prefix: str, csrf: str, nonce: str) -> 
         error_html = (
             f'<div class="form-error" role="alert"><strong>Error:</strong> {_e(job.error or job.message)}</div>'
             '<div style="display:flex;gap:8px;flex-wrap:wrap">'
-            '<button type="button" id="retryBtn" class="btn btn-primary">Reintentar</button>'
-            f'<a class="btn" href="{_e(prefix)}/?from={quote(job.job_id, safe="")}">Editar datos y reanalizar</a>'
+            f'{_resume_control(job)}'
+            f'<a class="btn" href="{_e(prefix)}/?from={quote(job.job_id, safe="")}">Empezar desde cero</a>'
             f'<a class="btn" href="{_e(prefix)}/">Volver al inicio</a></div>'
         )
     live = "" if failed or job.stage == JobStage.COMPLETED else (
@@ -810,7 +846,6 @@ def _render_progress_page(job: JobState, prefix: str, csrf: str, nonce: str) -> 
         '</div>'
     )
 
-    base = job.request.model_dump()
     body = f"""
 <main class="wrap">
   <a href="{_e(prefix)}/" class="small" style="text-decoration:none">← Todos los partidos</a>
@@ -820,7 +855,7 @@ def _render_progress_page(job: JobState, prefix: str, csrf: str, nonce: str) -> 
       <p class="muted" style="margin:4px 0 0">{_e(job.request.team_name_on_scoreboard)} · {_e(players_text)} · {_e(periods_text)} ·
         iniciado <time data-rel datetime="{_e(job.created_at)}">{_e(_fmt_date(job.created_at))}</time></p>
     </div>
-    {live}
+    {_rename_control(job)} {live}
   </div>
   <div class="row">
     <section class="panel main-col stack" style="gap:20px;padding:24px">
@@ -850,17 +885,7 @@ def _render_progress_page(job: JobState, prefix: str, csrf: str, nonce: str) -> 
 </main>"""
 
     script = ""
-    if failed:
-        script = (
-            f"const REQ = {_script_json(base)};\n"
-            'document.getElementById("retryBtn").addEventListener("click", async (e) => {\n'
-            "  e.target.disabled = true;\n"
-            '  const res = await webFetch("/web/games", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(REQ)});\n'
-            "  const data = await res.json().catch(() => ({}));\n"
-            '  if (res.ok && data.job_id) window.location.href = WEB_PREFIX + "/games/" + encodeURIComponent(data.job_id); else e.target.disabled = false;\n'
-            "});"
-        )
-    elif job.stage != JobStage.COMPLETED:
+    if not failed and job.stage != JobStage.COMPLETED:
         script = (
             f"const JOB_ID = {_script_json(job.job_id)};\n"
             'document.getElementById("cancelBtn").addEventListener("click", async (e) => {\n'
@@ -1168,6 +1193,7 @@ def render_game_dashboard(job: JobState, *, prefix: str = "", csrf: str = "", no
           analizado <time data-rel datetime="{_e(job.updated_at)}">{_e(_fmt_date(job.updated_at))}</time></p>
       </div>
       <div class="head-actions" style="display:flex;flex-wrap:wrap;gap:8px">
+        {_rename_control(job)}
         <button type="button" id="copyLink" class="btn">{_ICON_LINK}Copiar link</button>
         <a class="btn" href="{_e(prefix)}/?from={quote(job.job_id, safe="")}">Reanalizar</a>
         {master_btn}
