@@ -726,9 +726,11 @@ def _gemini_generate_json(
                 retry_after = resp.headers.get("Retry-After")
             else:
                 resp.raise_for_status()
-                data = resp.json()
-                text = data["candidates"][0]["content"]["parts"][0]["text"]
                 try:
+                    data = resp.json()
+                    text = data["candidates"][0]["content"]["parts"][0]["text"]
+                    if not isinstance(text, str):
+                        raise TypeError("El texto de la respuesta no es una cadena")
                     return _decode_model_json(text)
                 except json.JSONDecodeError as exc:
                     invalid_json = exc
