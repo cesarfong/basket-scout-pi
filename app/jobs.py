@@ -40,6 +40,10 @@ class JobCapacityError(Exception):
     """One analysis is running and both waiting slots are occupied."""
 
 
+class JobResumeError(Exception):
+    """The job is not eligible for checkpoint reuse."""
+
+
 class JobManager:
     """Manages queued, running, and completed basketball analysis jobs on disk."""
 
@@ -97,25 +101,53 @@ class JobManager:
             title=request.title,
             source=request.source,
             request=request,
+            supports_resume=True,
         )
         validate_request_source(request, self.settings)
         with self._lock:
-            if len(self._pending) + int(self._active is not None) >= 3:
-                raise JobCapacityError("Ya hay un análisis en curso y dos en espera.")
             job_dir = self.jobs_root / job_id
             job_dir.mkdir()
             try:
-                self.save_job(state)
-                self._pending.append((job_id, request.model_copy(deep=True)))
-                if not self._scheduled:
-                    self._executor.submit(self._drain)
-                    self._scheduled = True
+                self._enqueue(state)
             except Exception:
-                if self._pending and self._pending[-1][0] == job_id:
-                    self._pending.pop()
                 shutil.rmtree(job_dir)
                 raise
         return state
+
+    def _enqueue(self, state: JobState) -> None:
+        # Called under _lock: the drain cannot see the queue until status is persisted.
+        if len(self._pending) + int(self._active is not None) >= 3:
+            raise JobCapacityError("Ya hay un análisis en curso y dos en espera.")
+        if not self._scheduled:
+            self._executor.submit(self._drain)
+            self._scheduled = True
+        self.save_job(state)
+        self._pending.append((state.job_id, state.request.model_copy(deep=True)))
+
+    def resume(self, job_id: str) -> JobState | None:
+        with self._lock:
+            state = self.get_job(job_id)
+            if state is None:
+                return None
+            if not state.supports_resume:
+                raise JobResumeError("Este análisis no tiene puntos de guardado. Inicia uno desde cero.")
+            if state.stage not in {JobStage.FAILED, JobStage.CANCELLED} or job_id == self._active:
+                raise JobResumeError("Solo puedes reanudar un análisis detenido.")
+            state.stage = JobStage.QUEUED
+            state.message = "En cola para continuar desde el último punto guardado."
+            state.error = None
+            self._enqueue(state)
+            return state
+
+    def rename(self, job_id: str, title: str) -> JobState | None:
+        with self._lock:
+            state = self.get_job(job_id)
+            if state:
+                state.title = state.request.title = title
+                if state.summary:
+                    state.summary.title = title
+                self.save_job(state)
+            return state
 
     def _drain(self) -> None:
         while True:
@@ -184,6 +216,7 @@ class JobManager:
                     current.stage = JobStage.COMPLETED
                     current.progress_pct = 100
                     current.message = "Análisis completado y clips listos."
+                    summary.title = current.title
                     current.summary = summary
                     self.save_job(current)
         except JobCancelled:

@@ -212,5 +212,6 @@ class JobState(BaseModel):
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     error: str | None = None
+    supports_resume: bool = False  # Jobs created before checkpointing can only start fresh.
     request: AnalyzeGameRequest
     summary: GameSummary | None = None

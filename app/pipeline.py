@@ -8,6 +8,7 @@ import math
 import ntpath
 import os
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -23,6 +24,7 @@ from typing import TYPE_CHECKING, Callable
 from urllib.parse import parse_qs, urljoin, urlsplit
 
 import httpx
+from pydantic import TypeAdapter
 
 if TYPE_CHECKING:
     from PIL import ImageFont
@@ -43,6 +45,27 @@ from app.models import (
 
 ProgressCallback = Callable[[JobStage, int, str], None]
 _cancel_check: ContextVar[Callable[[], None]] = ContextVar("cancel_check", default=lambda: None)
+
+
+def _checkpoint(job_dir: Path, name: str) -> Path:
+    return job_dir / "checkpoints-v1" / (name + ".json")
+
+
+def _save_checkpoint(path: Path, data: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _load_checkpoint(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _saved_artifact(path: Path) -> Path:
+    if not path.is_file() or not path.stat().st_size:
+        raise RuntimeError(f"Falta el archivo guardado {path.name}. Inicia un análisis desde cero.")
+    return path
 
 
 @contextmanager
@@ -378,38 +401,68 @@ def prepare_period_videos(
     """Download or slice period MP4 files in an OS-agnostic way."""
     dl_dir = job_dir / "downloads"
     dl_dir.mkdir(parents=True, exist_ok=True)
-    source = validate_request_source(request, settings)
     ffmpeg_bin = settings.ffmpeg_bin
 
     periods = request.periods or [PeriodRange(label="FULL", start_sec=0, end_sec=7200)]
-    outputs: list[dict] = []
+    outputs: dict[int, dict] = {}
+    remaining = []
+    for idx, p in enumerate(periods, start=1):
+        saved = _checkpoint(job_dir, f"media-{idx}")
+        if saved.exists():
+            name, offset = _load_checkpoint(saved)
+            outputs[idx] = dict(label=p.label, path=_saved_artifact(dl_dir / name), yt_offset=offset)
+        else:
+            remaining.append((idx, p))
+
+    def record(idx, period, path, offset):
+        if path.parent != dl_dir:
+            # Keep the exact input even when another job refreshes the shared cache.
+            target = dl_dir / f"{period.label}_{period.start_sec}_{period.end_sec}.mp4"
+            target.unlink(missing_ok=True)
+            try:
+                target.hardlink_to(path)
+            except OSError:
+                shutil.copyfile(path, target)
+            path = target
+        outputs[idx] = dict(label=period.label, path=path, yt_offset=offset)
+        _save_checkpoint(_checkpoint(job_dir, f"media-{idx}"), [path.name, offset])
+
+    snapshot = job_dir / "input.mp4"
+    if not remaining:
+        snapshot.unlink(missing_ok=True)
+        return list(outputs.values())
+    source = snapshot if snapshot.is_file() else validate_request_source(request, settings)
 
     if isinstance(source, Path):
         on_progress(JobStage.DOWNLOADING, 15, f"Procesando archivo local: {source.name}")
-        snapshot = job_dir / "input.mp4"
-        try:
-            _copy_input(source, snapshot)
-            for idx, p in enumerate(periods, start=1):
-                out_mp4 = dl_dir / f"{p.label}.mp4"
-                cmd = [ffmpeg_bin, "-y", "-protocol_whitelist", "file", "-f", "mov"]
-                if request.periods:
-                    cmd.extend(["-ss", str(p.start_sec), "-to", str(p.end_sec)])
-                cmd.extend(["-i", str(snapshot), "-map", "0:v:0", "-map", "0:a:0?",
-                            "-c", "copy", str(out_mp4)])
-                _ffmpeg(cmd)
-                outputs.append({"label": p.label, "path": out_mp4, "yt_offset": float(p.start_sec)})
-                pct = 10 + int(15 * idx / len(periods))
-                on_progress(JobStage.DOWNLOADING, pct, f"Preparado período {p.label}")
-        finally:
-            snapshot.unlink(missing_ok=True)
-        return outputs
+        if source != snapshot:
+            pending = job_dir / "input.pending.mp4"
+            pending.unlink(missing_ok=True)
+            try:
+                _copy_input(source, pending)
+                pending.replace(snapshot)
+            finally:
+                pending.unlink(missing_ok=True)
+        for idx, p in remaining:
+            out_mp4 = dl_dir / f"{p.label}.mp4"
+            cmd = [ffmpeg_bin, "-y", "-protocol_whitelist", "file", "-f", "mov"]
+            if request.periods:
+                cmd.extend(["-ss", str(p.start_sec), "-to", str(p.end_sec)])
+            cmd.extend(["-i", str(snapshot), "-map", "0:v:0", "-map", "0:a:0?",
+                        "-c", "copy", str(out_mp4)])
+            _ffmpeg(cmd)
+            record(idx, p, out_mp4, float(p.start_sec))
+            pct = 10 + int(15 * idx / len(periods))
+            on_progress(JobStage.DOWNLOADING, pct, f"Preparado período {p.label}")
+        snapshot.unlink(missing_ok=True)
+        return [outputs[i] for i in sorted(outputs)]
 
     yt_id = extract_youtube_id(source) or "youtube"
     cache_dir = job_dir.parent.parent / "cache" / "youtube" / yt_id
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     if request.refresh_cache:
-        for p in periods:
+        for _, p in remaining:
             for stale in (
                 dl_dir / f"{p.label}_{p.start_sec}_{p.end_sec}.mp4",
                 cache_dir / f"{p.start_sec}_{p.end_sec}.mp4",
@@ -418,8 +471,8 @@ def prepare_period_videos(
                 stale.with_suffix(".json").unlink(missing_ok=True)
 
     # If every requested period is already cached from an earlier job, skip YouTube completely.
-    cached_outputs: list[dict] = []
-    for p in periods:
+    missing = []
+    for idx, p in remaining:
         local_mp4 = dl_dir / f"{p.label}_{p.start_sec}_{p.end_sec}.mp4"
         cached_mp4 = cache_dir / f"{p.start_sec}_{p.end_sec}.mp4"
         hit: tuple[Path, float] | None = None
@@ -429,12 +482,12 @@ def prepare_period_videos(
                 hit = (candidate, cached_offset)
                 break
         if hit is None:
-            cached_outputs = []
-            break
-        cached_outputs.append({"label": p.label, "path": hit[0], "yt_offset": hit[1]})
-    if cached_outputs:
+            missing.append((idx, p))
+        else:
+            record(idx, p, *hit)
+    if not missing:
         on_progress(JobStage.DOWNLOADING, 25, "Video reutilizado desde caché local (sin re-descarga).")
-        return cached_outputs
+        return [outputs[i] for i in sorted(outputs)]
 
     on_progress(JobStage.DOWNLOADING, 8, "Buscando video HLS de YouTube en 1080p o 720p...")
     import yt_dlp
@@ -450,18 +503,8 @@ def prepare_period_videos(
     v_segs = parse_m3u8(v_fmt["url"])
     a_segs = parse_m3u8(a_fmt["url"]) if a_fmt else None
 
-    for idx, p in enumerate(periods, start=1):
-        out_mp4 = dl_dir / f"{p.label}_{p.start_sec}_{p.end_sec}.mp4"
+    for idx, p in missing:
         cached_mp4 = cache_dir / f"{p.start_sec}_{p.end_sec}.mp4"
-        hit = None
-        for candidate in (out_mp4, cached_mp4):
-            cached_offset = _read_cached_offset(candidate)
-            if cached_offset is not None:
-                hit = (candidate, cached_offset)
-                break
-        if hit is not None:
-            outputs.append({"label": p.label, "path": hit[0], "yt_offset": hit[1]})
-            continue
 
         on_progress(
             JobStage.DOWNLOADING,
@@ -486,9 +529,9 @@ def prepare_period_videos(
         _write_cached_offset(cached_mp4, offset, v_fmt["height"])
         v_ts.unlink(missing_ok=True)
         a_ts.unlink(missing_ok=True)
-        outputs.append({"label": p.label, "path": cached_mp4, "yt_offset": offset})
+        record(idx, p, cached_mp4, offset)
 
-    return outputs
+    return [outputs[i] for i in sorted(outputs)]
 
 
 def build_storyboards(
@@ -509,6 +552,10 @@ def build_storyboards(
 
     for p_idx, pinfo in enumerate(period_videos, start=1):
         label = pinfo["label"]
+        saved = _checkpoint(job_dir, f"boards-{p_idx}")
+        if saved.exists():
+            result[label] = [_saved_artifact(sb_root / name) for name in _load_checkpoint(saved)]
+            continue
         cap = cv2.VideoCapture(str(pinfo["path"]))
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
@@ -546,6 +593,7 @@ def build_storyboards(
         finally:
             cap.release()
         result[label] = sheets
+        _save_checkpoint(saved, [p.name for p in sheets])
         pct = 28 + int(14 * p_idx / len(period_videos))
         on_progress(JobStage.STORYBOARDS, pct, f"Storyboards listos para {label} ({len(sheets)} hojas)")
 
@@ -940,6 +988,7 @@ def _scan_period_batches(
     n_periods: int,
     on_progress: ProgressCallback,
     interval_sec: float = 3.0,
+    job_dir: Path | None = None,
 ) -> tuple[dict[int, _Candidate], list[str]]:
     """Scan every storyboard sheet of a period in batches with the scan model.
 
@@ -958,12 +1007,14 @@ def _scan_period_batches(
         start = yt_offset + b_idx * SCAN_SHEETS_PER_CALL * sheet_span
         end = start + len(batch) * sheet_span
         pct = _audit_progress_pct(period_idx, n_periods, 0.5 * b_idx / len(batches))
-        on_progress(
-            JobStage.AUDITING,
-            pct,
-            f"Detectando dirección de aro y canastas en {label} "
-            f"(YT {format_mmss(start)}–{format_mmss(end)})...",
-        )
+        saved = _checkpoint(job_dir, f"scan-{period_idx}-{b_idx}") if job_dir else None
+        cached = saved is not None and saved.exists()
+        if not cached:
+            on_progress(
+                JobStage.AUDITING, pct,
+                f"Detectando dirección de aro y canastas en {label} "
+                f"(YT {format_mmss(start)}–{format_mmss(end)})...",
+            )
         roster_lines = "\n".join(
             f"- {p.name} (#{p.number}, {p.uniform}; {p.shoes}; {p.socks})"
             for p in request.players
@@ -979,7 +1030,8 @@ def _scan_period_batches(
             '  "scoreboard_increments_yt_sec": [every integer YouTube second when this team\'s score increases or scores a visible basket],\n'
             '  "notable_hustle_yt_sec": [up to 3 integer YouTube seconds where a tracked player drives, rebounds, steals, defends, or has a coachable moment].'
         )
-        res = _vision_generate_json(settings, "scan", prompt, batch)
+        res = (_load_checkpoint(saved) if saved is not None and cached
+               else _vision_generate_json(settings, "scan", prompt, batch))
         if not isinstance(res, dict) or "error" in res or not {
             "scoreboard_increments_yt_sec", "notable_hustle_yt_sec"
         } & res.keys():
@@ -996,6 +1048,8 @@ def _scan_period_batches(
                         candidate.score_increment = True
                     else:
                         candidate.hustle = True
+        if saved is not None and not cached:
+            _save_checkpoint(saved, res)
 
     if request.periods and spans:
         # A single quarter never switches rims mid-period; majority-vote removes noisy flips.
@@ -1456,6 +1510,7 @@ def _audit_with_gemini(
             idx,
             len(period_videos),
             on_progress,
+            job_dir=job_dir,
         )
         audit_notes.extend(scan_notes)
         if not candidates:
@@ -1470,12 +1525,22 @@ def _audit_with_gemini(
         if not total_cands:
             continue
 
+        def audit_one(sec: int) -> _Audited:
+            saved = _checkpoint(job_dir, f"audit-{idx}-{sec}")
+            if saved.exists():
+                hit = _Audited(**_load_checkpoint(saved))
+                hit.event["keyframes"] = [PlayerKeyframe.model_validate(k) for k in hit.event["keyframes"]]
+                return hit
+            hit = _audit_candidate(settings, video, label, sec, candidates[sec], roster_desc,
+                                   tracked_numbers, zoom_dir)
+            _save_checkpoint(saved, TypeAdapter(_Audited).dump_python(hit, mode="json"))
+            return hit
+
         stage2_results = {}
         pool = ThreadPoolExecutor(max_workers=min(3, total_cands))
         try:
             fut_map = {
-                pool.submit(copy_context().run, _audit_candidate, settings, video, label, sec,
-                            candidates[sec], roster_desc, tracked_numbers, zoom_dir): sec
+                pool.submit(copy_context().run, audit_one, sec): sec
                 for sec in candidate_secs
             }
             for done_count, fut in enumerate(as_completed(fut_map), start=1):
@@ -1693,6 +1758,11 @@ def render_annotated_clips(
         raw_mp4 = raw_dir / f"{play.play_id}.mp4"
         ann_mp4 = ann_dir / f"{play.play_id}_anotado.mp4"
         tmp_silent = ann_dir / f"{play.play_id}_silent.mp4"
+        saved = _checkpoint(job_dir, f"clip-{idx}")
+        if saved.exists():
+            annotated_paths.append(_saved_artifact(ann_mp4))
+            play.clip_filename = ann_mp4.name
+            continue
 
         _ffmpeg(
             [
@@ -1812,6 +1882,7 @@ def render_annotated_clips(
         tmp_silent.unlink(missing_ok=True)
         play.clip_filename = ann_mp4.name
         annotated_paths.append(ann_mp4)
+        _save_checkpoint(saved, ann_mp4.name)
 
         pct = 72 + int(25 * idx / max(1, len(plays)))
         on_progress(
@@ -1827,6 +1898,10 @@ def render_annotated_clips(
     )
     master_name = "Resumen_Anotado.mp4"
     master_path = ann_dir / master_name
+    saved = _checkpoint(job_dir, "master")
+    if saved.exists():
+        _saved_artifact(master_path)
+        return master_name
     _ffmpeg(
         [
             ffmpeg_bin,
@@ -1844,6 +1919,7 @@ def render_annotated_clips(
             str(master_path),
         ],
     )
+    _save_checkpoint(saved, master_name)
     return master_name
 
 
@@ -1860,13 +1936,20 @@ def run_full_pipeline(
     job_dir.mkdir(parents=True, exist_ok=True)
 
     period_videos = prepare_period_videos(request, job_dir, settings, on_progress)
-    storyboards = build_storyboards(period_videos, job_dir, on_progress)
-    plays, stats, notes, reviewed = _audit_with_gemini(
-        settings, request, period_videos, storyboards, job_dir, on_progress
-    )
-    on_progress(JobStage.AUDITING, 71, "Redactando el resumen de cada jugador...")
-    notes.extend(summarize_players(settings, request, period_videos, plays, stats))
+    audit = _checkpoint(job_dir, "analysis")
+    result_type = TypeAdapter(tuple[list[PlayEvent], list[PlayerSummaryStats], list[str], list[CandidateAudit]])
+    if audit.exists():
+        plays, stats, notes, reviewed = result_type.validate_json(audit.read_bytes())
+    else:
+        storyboards = build_storyboards(period_videos, job_dir, on_progress)
+        plays, stats, notes, reviewed = _audit_with_gemini(
+            settings, request, period_videos, storyboards, job_dir, on_progress
+        )
+        on_progress(JobStage.AUDITING, 71, "Redactando el resumen de cada jugador...")
+        notes.extend(summarize_players(settings, request, period_videos, plays, stats))
+        _save_checkpoint(audit, result_type.dump_python((plays, stats, notes, reviewed), mode="json"))
     youtube_id = extract_youtube_id(request.source)
+    on_progress(JobStage.RENDERING, 72, "Preparando los clips anotados...")
     master_name = render_annotated_clips(
         period_videos, request.players, plays, job_dir, settings.ffmpeg_bin, on_progress,
         youtube_source=youtube_id is not None,

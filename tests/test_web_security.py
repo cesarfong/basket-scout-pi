@@ -133,6 +133,29 @@ def test_browser_actions_require_origin_token_and_scope(site, monkeypatch):
         assert helper.call_args.args[0] is manager
 
 
+def test_browser_resume_and_title_have_separate_permissions(site):
+    client, auth, manager = site
+    req = AnalyzeGameRequest(source="https://youtu.be/abcdef01234")
+    job = JobState(job_id="demo", title=req.title, source=req.source, request=req,
+                   stage=JobStage.FAILED, supports_resume=True)
+    manager.get_job.return_value = manager.rename.return_value = manager.resume.return_value = job
+    assert _login(client, auth.issue("coach", "web", {"read", "analyze"})).status_code == 303
+    headers = {"Origin": ORIGIN, "X-CSRF-Token": _csrf(client)}
+    url = PREFIX + "/web/games/demo"
+    page = client.get(PREFIX + "/games/demo").text
+    assert 'data-resume="demo"' in page and "Empezar desde cero" in page
+    assert client.post(url + "/resume", headers={"Origin": ORIGIN}).status_code == 403
+    assert client.post(url + "/resume", headers=headers).json()["job_id"] == "demo"
+    assert client.patch(url + "/title", headers=headers, json={"title": "Final"}).status_code == 403
+    assert _login(client, auth.issue("editor", "web", {"read", "manage"})).status_code == 303
+    headers["X-CSRF-Token"] = _csrf(client)
+    assert client.post(url + "/resume", headers=headers).status_code == 403
+    assert client.patch(url + "/title", headers=headers, json={"title": " "}).status_code == 422
+    assert client.patch(url + "/title", headers=headers, json={"title": " Final "}).status_code == 200
+    manager.rename.assert_called_once_with("demo", "Final")
+    manager.resume.assert_called_once_with("demo")
+
+
 def test_login_attempt_window_and_session_expiry(site, monkeypatch):
     client, auth, _ = site
     now = [1000.0]
@@ -222,7 +245,9 @@ def test_dynamic_html_and_internal_links(site):
     for path in ("/?from=demo", "/games/demo"):
         page = client.get(PREFIX + path)
         assert page.status_code == 200
-        assert marker not in page.text and "&lt;b" in page.text and r"\u003cb" in page.text
+        assert marker not in page.text and "&lt;b" in page.text
+        if path.startswith("/?from"):
+            assert r"\u003cb" in page.text  # prefilled form data is embedded as JSON
         assert "/api/games" not in page.text and "/web/games" in page.text
         assert f'href="{PREFIX}/"' in page.text
         nonce = re.search(r'<script nonce="([^"]+)"', page.text)[1]
