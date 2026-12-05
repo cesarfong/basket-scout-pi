@@ -670,6 +670,21 @@ def _gemini_retry_delay(retry_after: str | None, attempt: int) -> float:
     return 2 ** attempt  # With three attempts, wait 1s then 2s.
 
 
+def _decode_model_json(text: str) -> dict:
+    cleaned = text.strip()
+    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, flags=re.DOTALL | re.I)
+    if fenced:
+        cleaned = fenced[1]
+    else:
+        first, last = cleaned.find("{"), cleaned.rfind("}")
+        if first >= 0 and last > first:
+            cleaned = cleaned[first:last + 1]
+    result = json.loads(cleaned)
+    if not isinstance(result, dict):
+        raise json.JSONDecodeError("La respuesta JSON no es un objeto", cleaned, 0)
+    return result
+
+
 def _gemini_generate_json(
     api_key: str,
     model: str,
@@ -696,6 +711,7 @@ def _gemini_generate_json(
         },
     }
     resp: httpx.Response | None = None
+    invalid_json: json.JSONDecodeError | None = None
     for attempt in range(3):
         _cancel_check.get()()
         retry_after = None
@@ -706,19 +722,54 @@ def _gemini_generate_json(
                 headers={"x-goog-api-key": api_key},
                 timeout=httpx.Timeout(300.0, connect=30.0),
             )
-            if resp.status_code not in {429, 500, 502, 503, 504} or attempt == 2:
+            if resp.status_code in {429, 500, 502, 503, 504}:
+                retry_after = resp.headers.get("Retry-After")
+            else:
+                resp.raise_for_status()
+                data = resp.json()
+                text = data["candidates"][0]["content"]["parts"][0]["text"]
+                try:
+                    return _decode_model_json(text)
+                except json.JSONDecodeError as exc:
+                    invalid_json = exc
+                    if attempt == 2:
+                        break
+                    payload["contents"][0]["parts"][0]["text"] = (
+                        prompt
+                        + "\nThe previous response was invalid JSON. Return one strict JSON object only."
+                    )
+                    resp = None
+                except (KeyError, IndexError, TypeError) as exc:
+                    invalid_json = json.JSONDecodeError(
+                        f"La respuesta del modelo no contiene texto JSON: {exc}", "", 0
+                    )
+                    if attempt == 2:
+                        break
+                    payload["contents"][0]["parts"][0]["text"] = (
+                        prompt
+                        + "\nThe previous response was malformed. Return one strict JSON object only."
+                    )
+                    resp = None
+        except httpx.HTTPStatusError:
+            if attempt == 2 or resp.status_code not in {429, 500, 502, 503, 504}:
                 break
-            retry_after = resp.headers.get("Retry-After")
         except (httpx.ReadTimeout, httpx.ConnectTimeout) as exc:
             if attempt == 2:
                 raise RuntimeError(
                     f"Gemini API ({model}) tardó demasiado en responder (timeout tras 3 intentos)."
                 ) from exc
+        if attempt == 2:
+            break
         deadline = time.monotonic() + _gemini_retry_delay(retry_after, attempt)
         while (remaining := deadline - time.monotonic()) > 0:
             _cancel_check.get()()
             time.sleep(min(remaining, 0.25))
     assert resp is not None
+    if invalid_json is not None:
+        raise RuntimeError(
+            f"Gemini API ({model}) devolvió JSON inválido tras 3 intentos: "
+            f"{invalid_json.msg} (línea {invalid_json.lineno}, columna {invalid_json.colno})."
+        ) from invalid_json
     try:
         resp.raise_for_status()
     except httpx.HTTPStatusError as exc:
@@ -740,8 +791,7 @@ def _gemini_generate_json(
         ) from exc
     data = resp.json()
     text = data["candidates"][0]["content"]["parts"][0]["text"]
-    cleaned = re.sub(r"^```json\s*|\s*```$", "", text.strip())
-    return json.loads(cleaned)
+    raise AssertionError("unreachable")
 
 
 def _kimi_generate_json(
@@ -770,6 +820,7 @@ def _kimi_generate_json(
         "response_format": {"type": "json_object"},
     }
     resp: httpx.Response | None = None
+    invalid_json: json.JSONDecodeError | None = None
     for attempt in range(3):
         _cancel_check.get()()
         retry_after = None
@@ -780,19 +831,54 @@ def _kimi_generate_json(
                 headers={"Authorization": f"Bearer {api_key}"},
                 timeout=httpx.Timeout(300.0, connect=30.0),
             )
-            if resp.status_code not in {429, 500, 502, 503, 504} or attempt == 2:
+            if resp.status_code in {429, 500, 502, 503, 504}:
+                retry_after = resp.headers.get("Retry-After")
+            else:
+                resp.raise_for_status()
+                data = resp.json()
+                text = data["choices"][0]["message"]["content"]
+                try:
+                    return _decode_model_json(text)
+                except json.JSONDecodeError as exc:
+                    invalid_json = exc
+                    if attempt == 2:
+                        break
+                    payload["messages"][0]["content"][0]["text"] = (
+                        prompt
+                        + "\nThe previous response was invalid JSON. Return one strict JSON object only."
+                    )
+                    resp = None
+                except (KeyError, IndexError, TypeError) as exc:
+                    invalid_json = json.JSONDecodeError(
+                        f"La respuesta del modelo no contiene texto JSON: {exc}", "", 0
+                    )
+                    if attempt == 2:
+                        break
+                    payload["messages"][0]["content"][0]["text"] = (
+                        prompt
+                        + "\nThe previous response was malformed. Return one strict JSON object only."
+                    )
+                    resp = None
+        except httpx.HTTPStatusError:
+            if attempt == 2 or resp.status_code not in {429, 500, 502, 503, 504}:
                 break
-            retry_after = resp.headers.get("Retry-After")
         except (httpx.ReadTimeout, httpx.ConnectTimeout) as exc:
             if attempt == 2:
                 raise RuntimeError(
                     f"Kimi API ({model}) tardó demasiado en responder (timeout tras 3 intentos)."
                 ) from exc
+        if attempt == 2:
+            break
         deadline = time.monotonic() + _gemini_retry_delay(retry_after, attempt)
         while (remaining := deadline - time.monotonic()) > 0:
             _cancel_check.get()()
             time.sleep(min(remaining, 0.25))
     assert resp is not None
+    if invalid_json is not None:
+        raise RuntimeError(
+            f"Kimi API ({model}) devolvió JSON inválido tras 3 intentos: "
+            f"{invalid_json.msg} (línea {invalid_json.lineno}, columna {invalid_json.colno})."
+        ) from invalid_json
     try:
         resp.raise_for_status()
     except httpx.HTTPStatusError as exc:
@@ -802,8 +888,7 @@ def _kimi_generate_json(
         ) from exc
     data = resp.json()
     text = data["choices"][0]["message"]["content"]
-    cleaned = re.sub(r"^```json\s*|\s*```$", "", text.strip())
-    return json.loads(cleaned)
+    raise AssertionError("unreachable")
 
 
 def _vision_generate_json(
