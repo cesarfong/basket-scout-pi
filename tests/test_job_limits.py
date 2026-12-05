@@ -85,6 +85,31 @@ def test_executor_rejection_creates_no_orphan(cfg):
     assert not list(manager.jobs_root.iterdir())
 
 
+def test_activity_keeps_recent_progress_and_safe_failure_diagnostic(cfg, monkeypatch):
+    manager = jobs.JobManager(cfg)
+    monkeypatch.setattr(manager._executor, "submit", lambda *args: None)
+    req = AnalyzeGameRequest(source=URL)
+
+    def worker(job_id, req, settings, progress):
+        for i in range(105):
+            progress(JobStage.AUDITING, 45, f"Actividad {i}")
+        raise pipeline.VisionRequestError("Gemini API no respondió a tiempo.", "detalle privado")
+
+    monkeypatch.setattr(jobs, "run_full_pipeline", worker)
+    job = manager.submit(req)
+    manager._drain()
+    failed = manager.get_job(job.job_id)
+    assert len(failed.activity) == jobs.JOB_ACTIVITY_LIMIT
+    assert failed.activity[0].message == "Actividad 6"
+    assert failed.activity[-2].message == "Actividad 104"
+    assert failed.activity[-1].message == "Gemini API no respondió a tiempo."
+    assert "detalle privado" in failed.error
+
+    resumed = manager.resume(job.job_id)
+    assert resumed.activity[:-1] == failed.activity[1:]
+    assert resumed.activity[-1].message.startswith("En cola para continuar")
+
+
 def test_resume_respects_capacity_and_rejects_legacy_jobs(cfg, monkeypatch):
     manager = jobs.JobManager(cfg)
     # Leave jobs queued so capacity and duplicate submissions are deterministic.

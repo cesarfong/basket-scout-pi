@@ -200,6 +200,11 @@ class GameSummary(BaseModel):
     preview_filename: str | None = None
 
 
+class JobActivity(BaseModel):
+    timestamp: datetime
+    message: str
+
+
 class JobState(BaseModel):
     """Persistent job status saved to disk."""
 
@@ -209,6 +214,7 @@ class JobState(BaseModel):
     stage: JobStage = JobStage.QUEUED
     progress_pct: int = 0
     message: str = "En cola para iniciar análisis..."
+    activity: list[JobActivity] = Field(default_factory=list)
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     error: str | None = None

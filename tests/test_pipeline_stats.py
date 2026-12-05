@@ -145,8 +145,13 @@ def test_retired_model_404_tells_user_which_setting_to_update(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     request = httpx.Request("POST", "https://example.test")
-    response = httpx.Response(404, text="models/old-model is no longer available", request=request)
-    monkeypatch.setattr(pipeline.httpx, "post", lambda *a, **kw: response)
+    response = httpx.Response(
+        404, json={"error": {"message": "models/old-model is no longer available"}}, request=request,
+    )
+    async def post(*args, **kwargs):
+        return response
+
+    monkeypatch.setattr(pipeline, "_post_vision", post)
 
     with pytest.raises(RuntimeError) as err:
         pipeline._gemini_generate_json("key", "old-model", "prompt", [])
@@ -269,7 +274,7 @@ def test_scan_covers_every_storyboard_sheet_and_keeps_direction_per_batch(
     sheets = [tmp_path / f"P1_sheet_{i:02d}.jpg" for i in range(1, 6)]
     scan_calls: list[list[Path]] = []
 
-    def fake_gemini(api_key: str, model: str, prompt: str, images: list[Path]) -> dict:
+    def fake_gemini(api_key: str, model: str, prompt: str, images: list[Path], on_attempt=None) -> dict:
         if model == "scan-model":
             scan_calls.append(images)
             batch = len(scan_calls)
@@ -309,7 +314,7 @@ def test_resume_audit_keeps_finished_batches_and_candidates(tmp_path, monkeypatc
     sheets = [tmp_path / f"{i}.jpg" for i in range(3)]
     scans, moments = [], []
 
-    def scan(settings, stage, prompt, batch):
+    def scan(settings, stage, prompt, batch, *, on_attempt=None):
         assert stage == "scan"
         scans.append(batch)
         if len(scans) == 2:
@@ -347,7 +352,7 @@ def test_resume_retries_invalid_included_event(tmp_path, monkeypatch, audit_medi
     from pydantic import ValidationError
 
     replies = iter([None, "Buen rebote"])
-    def vision(settings, stage, prompt, images):
+    def vision(settings, stage, prompt, images, *, on_attempt=None):
         if stage == "scan":
             return {"notable_hustle_yt_sec": [10]}
         return {"include_clip": True, "category": "REBOTE", "title": next(replies)}
@@ -369,17 +374,19 @@ def test_scan_and_audit_progress_stays_monotonic_across_periods(
     periods = [{"label": p, "path": tmp_path / f"{p}.mp4", "yt_offset": 0} for p in ("P1", "P2")]
     sheets = {p["label"]: [tmp_path / f"sheet_{i}.jpg" for i in range(3)] for p in periods}
     monkeypatch.setattr(pipeline, "build_zoom_grid", lambda *args: None)
-    monkeypatch.setattr(
-        pipeline, "_vision_generate_json",
-        lambda settings, stage, prompt, images: {"scoreboard_increments_yt_sec": [5, 15]}
-        if stage == "scan" else {"include_clip": False},
-    )
+    def vision(settings, stage, prompt, images, *, on_attempt=None):
+        if stage == "scan":
+            on_attempt("Gemini API (scan-model)", 1)
+            return {"scoreboard_increments_yt_sec": [5, 15]}
+        return {"include_clip": False}
+
+    monkeypatch.setattr(pipeline, "_vision_generate_json", vision)
     progress = []
     pipeline._audit_with_gemini(
         _settings(tmp_path), AnalyzeGameRequest(source="game.mp4", players=_players()),
         periods, sheets, tmp_path, lambda stage, pct, msg: progress.append(pct),
     )
-    assert len(progress) == 8  # two scans and two audits per period
+    assert len(progress) == 10  # two scans, audit start and two audited candidates per period
     assert progress == sorted(progress)
     assert (progress[0], progress[-1]) == (45, 71)
 
@@ -468,7 +475,7 @@ def test_youtube_cache_persists_and_restores_actual_offset(
 def test_exported_clips_cover_audit_window_and_three_seconds_after_play(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audit_media_stub,
 ) -> None:
-    def fake_vision(settings, stage, prompt, images):
+    def fake_vision(settings, stage, prompt, images, *, on_attempt=None):
         if stage == "scan":
             return {"scoreboard_increments_yt_sec": [105, 160]}
         return {"include_clip": True}
@@ -492,13 +499,13 @@ def test_close_candidates_are_audited_while_later_grids_are_prepared(
         if not path.stem.startswith("P1_100"):
             assert first_reported.wait(5)
 
-    def fake_vision(settings, stage, prompt, images):
+    def fake_vision(settings, stage, prompt, images, *, on_attempt=None):
         if stage == "scan":
             return {"scoreboard_increments_yt_sec": [112, 100], "notable_hustle_yt_sec": [106]}
         return {"include_clip": True}
 
     def progress(stage, pct, message):
-        if message.startswith("Auditando jugada 1/3"):
+        if message.startswith("Jugada revisada 1/3"):
             first_reported.set()
 
     monkeypatch.setattr(pipeline, "_vision_generate_json", fake_vision)
@@ -533,14 +540,14 @@ def test_audit_failure_cancels_waiting_candidates(
             raise RuntimeError("worker")
 
     def progress(stage, pct, message):
-        if message.startswith("Auditando") and failure == "progress":
+        if message.startswith("Jugada revisada") and failure == "progress":
             raise RuntimeError("progress")
 
     monkeypatch.setattr(pipeline, "ThreadPoolExecutor", ObservedPool)
     monkeypatch.setattr(pipeline, "build_zoom_grid", fake_zoom)
     monkeypatch.setattr(
         pipeline, "_vision_generate_json",
-        lambda settings, stage, prompt, images: {"scoreboard_increments_yt_sec": list(range(10))}
+        lambda settings, stage, prompt, images, **kwargs: {"scoreboard_increments_yt_sec": list(range(10))}
         if stage == "scan" else {"include_clip": False},
     )
     with pytest.raises(RuntimeError, match=failure):

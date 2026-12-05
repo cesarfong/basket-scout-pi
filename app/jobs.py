@@ -13,9 +13,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from app.config import Settings
-from app.models import AnalyzeGameRequest, GameSummary, JobStage, JobState
+from app.models import AnalyzeGameRequest, GameSummary, JobActivity, JobStage, JobState
 from app.pipeline import JobSourceError as JobSourceError
-from app.pipeline import cancellation_scope, run_full_pipeline, validate_request_source
+from app.pipeline import VisionRequestError, cancellation_scope, run_full_pipeline, validate_request_source
 
 ACTIVE_STAGES = {
     JobStage.QUEUED,
@@ -25,6 +25,7 @@ ACTIVE_STAGES = {
     JobStage.RENDERING,
 }
 CANCEL_MESSAGE = "Análisis cancelado por el usuario."
+JOB_ACTIVITY_LIMIT = 100
 _JOB_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
 
 
@@ -81,6 +82,13 @@ class JobManager:
                 return None
             return JobState.model_validate_json(path.read_text(encoding="utf-8"))
 
+    def _save_activity(self, state: JobState, *, detail: str | None = None) -> None:
+        state.activity.append(JobActivity(
+            timestamp=datetime.now(timezone.utc), message=state.message if detail is None else detail,
+        ))
+        state.activity = state.activity[-JOB_ACTIVITY_LIMIT:]
+        self.save_job(state)
+
     def list_jobs(self) -> list[JobState]:
         """Return all jobs sorted newest-first."""
         jobs: list[JobState] = []
@@ -125,7 +133,7 @@ class JobManager:
         if not self._scheduled:
             self._executor.submit(self._drain)
             self._scheduled = True
-        self.save_job(state)
+        self._save_activity(state)
         self._pending.append((state.job_id, state.request.model_copy(deep=True)))
 
     def resume(self, job_id: str) -> JobState | None:
@@ -174,7 +182,7 @@ class JobManager:
                 return state
             state.stage = JobStage.CANCELLED
             state.error = state.message = CANCEL_MESSAGE
-            self.save_job(state)
+            self._save_activity(state)
             if job_id == self._active:
                 self._stop.set()
             else:
@@ -205,7 +213,7 @@ class JobManager:
                     current.stage = stage
                     current.progress_pct = pct
                     current.message = message
-                    self.save_job(current)
+                    self._save_activity(current)
 
         with self._lock:
             self._active = job_id
@@ -222,7 +230,7 @@ class JobManager:
                     current.message = "Análisis completado y clips listos."
                     summary.title = current.title
                     current.summary = summary
-                    self.save_job(current)
+                    self._save_activity(current)
         except JobCancelled:
             pass  # cancel() already persisted the terminal state.
         except Exception as exc:
@@ -232,7 +240,9 @@ class JobManager:
                     current.stage = JobStage.FAILED
                     current.error = str(exc)
                     current.message = f"Error: {exc}"
-                    self.save_job(current)
+                    detail = (exc.diagnostic if isinstance(exc, VisionRequestError)
+                              else f"El análisis se detuvo ({type(exc).__name__}).")
+                    self._save_activity(current, detail=detail)
         finally:
             with self._lock:
                 self._active = None

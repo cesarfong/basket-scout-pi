@@ -21,7 +21,7 @@ from app.auth import Credentials, Principal
 from app.config import Settings
 from app.jobs import JobCapacityError, JobManager, JobResumeError
 from app.media import PREVIEW_FILENAME, WEB_JOB_ID, annotated_media_path, preview_url_path
-from app.models import AnalyzeGameRequest
+from app.models import AnalyzeGameRequest, JobStage
 from app.templates import render_game_dashboard, render_home_page, render_login
 
 
@@ -162,6 +162,22 @@ def register_web(app: FastAPI, cfg: Settings, manager: JobManager, auth: Credent
             raise HTTPException(404)
         return render_game_dashboard(job, preview_path=preview_url_path(cfg.data_dir, job),
                                      **page_options(request))
+
+    @site.get("/web/games/{job_id}/activity.txt")
+    def download_activity(job_id: str) -> Response:
+        job = manager.get_job(_job_id(job_id))
+        if not job or job.stage != JobStage.FAILED or not job.activity:
+            raise HTTPException(404)
+        lines = [
+            "Basket Scout - Actividad del análisis",
+            f"ID: {job.job_id} | Estado: {job.stage.value} | Avance: {job.progress_pct}%",
+            "",
+            *(f"{entry.timestamp.isoformat()}  {entry.message}" for entry in job.activity),
+        ]
+        return Response(
+            "\n".join(lines) + "\n", media_type="text/plain",
+            headers={"Content-Disposition": f'attachment; filename="basket-scout-{job.job_id}.txt"'},
+        )
 
     @site.api_route("/media/{job_id}/{filename}", methods=["GET", "HEAD"])
     def media(job_id: str, filename: str, download: bool = False) -> FileResponse:
