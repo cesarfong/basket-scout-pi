@@ -1022,8 +1022,17 @@ def resolve_attribution(res: dict, tracked: set[str], sheets: list[FrameSheet]) 
     shown = {i for sheet in sheets for i in range(sheet.first, sheet.stop)}
 
     def reference(key):
-        i = res.get(key)
-        return i if type(i) is int and i in shown else None
+        value = res.get(key)
+        if isinstance(value, str):
+            match = re.fullmatch(r"F?\s*(\d+)", value.strip(), flags=re.IGNORECASE)
+            i = int(match[1]) if match else None
+        else:
+            i = value
+        if type(i) is not int or i not in shown:
+            return None
+        # Keep validated references numeric for downstream audit consumers.
+        res[key] = i
+        return i
 
     def identity(role, action, field):
         identity_frame = reference(field)
@@ -1036,6 +1045,8 @@ def resolve_attribution(res: dict, tracked: set[str], sheets: list[FrameSheet]) 
 
     make, release, passed = (reference(k) for k in ("make_frame", "release_frame", "pass_frame"))
     points = res.get("basket_points")
+    if isinstance(points, str) and re.fullmatch(r"[123]", points.strip()):
+        points = int(points.strip())
     basket = points if make is not None and type(points) is int and points in {1, 2, 3} else 0
     scorer = assister = None
     if basket and release is not None and release < make:

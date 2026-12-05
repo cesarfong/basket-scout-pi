@@ -81,6 +81,27 @@ def test_untracked_scorer_gives_only_the_assist() -> None:
     assert (stats["10"].points, stats["10"].assists, stats["10"].points_created) == (0, 1, 2)
 
 
+def test_attribution_accepts_exact_frame_labels_and_string_points() -> None:
+    roles = _roles(
+        basket_points="2",
+        make_frame="F10",
+        release_frame="F7",
+        scorer_identity_frame="6",
+        pass_frame="F2",
+        passer_identity_frame="F1",
+        scorer_number="7",
+        assist_number="10",
+    )
+    assert roles == {
+        "player_numbers": ["7", "10"],
+        "basket_points": 2,
+        "scorer_number": "7",
+        "assist_number": "10",
+        "is_direct_points": 2,
+        "is_assist": True,
+    }
+
+
 def test_unclear_scorer_counts_for_nobody() -> None:
     roles = _roles(player_numbers=["10", "7"], basket_points=2)
     assert roles["scorer_number"] is None
