@@ -767,7 +767,7 @@ def _gemini_generate_json(
             _cancel_check.get()()
             time.sleep(min(remaining, 0.25))
     assert resp is not None
-    if invalid_json is not None:
+    if invalid_json is not None and 200 <= resp.status_code < 300:
         raise RuntimeError(
             f"Gemini API ({model}) devolvió JSON inválido tras 3 intentos: "
             f"{invalid_json.msg} (línea {invalid_json.lineno}, columna {invalid_json.colno})."
