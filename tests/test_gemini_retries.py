@@ -26,6 +26,16 @@ def response(status, retry_after=None):
     )
 
 
+def malformed_response(text):
+    result = response(200)
+    result = httpx.Response(
+        200,
+        json={"candidates": [{"content": {"parts": [{"text": text}]}}]},
+        request=result.request,
+    )
+    return result
+
+
 @pytest.mark.parametrize(("failure", "delay"), [
     (httpx.ReadTimeout("read"), 1),
     (httpx.ConnectTimeout("connect"), 1),
@@ -74,6 +84,28 @@ def test_non_retryable_status_fails_immediately(monkeypatch, clock):
         pipeline._gemini_generate_json("key", "model", "prompt", [])
     post.assert_called_once()
     clock.sleep.assert_not_called()
+
+
+def test_malformed_json_is_retried_and_code_fences_are_removed(monkeypatch, clock):
+    post = Mock(side_effect=[
+        malformed_response('{"ok": true,\n "broken" nope}'),
+        malformed_response('Aquí está el resultado:\n```json\n{"ok": true}\n```'),
+    ])
+    monkeypatch.setattr(pipeline.httpx, "post", post)
+
+    assert pipeline._gemini_generate_json("key", "model", "prompt", []) == {"ok": True}
+    assert post.call_count == 2
+    assert "strict JSON object only" in post.call_args.kwargs["json"]["contents"][0]["parts"][0]["text"]
+    assert clock.monotonic() == 1
+
+
+def test_malformed_json_exhaustion_has_clear_error(monkeypatch, clock):
+    post = Mock(return_value=malformed_response('{"ok" true}'))
+    monkeypatch.setattr(pipeline.httpx, "post", post)
+
+    with pytest.raises(RuntimeError, match=r"Gemini API .* JSON inválido tras 3 intentos"):
+        pipeline._gemini_generate_json("key", "model", "prompt", [])
+    assert post.call_count == 3
 
 
 def test_cancellation_interrupts_retry_wait(monkeypatch, clock):

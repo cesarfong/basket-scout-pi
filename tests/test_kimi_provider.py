@@ -95,6 +95,37 @@ def test_kimi_vision_request_and_retry(tmp_path: Path, monkeypatch: pytest.Monke
     )
 
 
+def test_kimi_retries_malformed_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    img = tmp_path / "frame.jpg"
+    img.write_bytes(b"\xff\xd8\xff\xe0fake-jpeg")
+    req = httpx.Request("POST", "https://api.moonshot.ai/v1/chat/completions")
+    responses = [
+        httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"attack_direction" "RIGHT"}'}}]},
+            request=req,
+        ),
+        httpx.Response(
+            200,
+            json={"choices": [{"message": {
+                "content": '```json\n{"attack_direction":"LEFT"}\n```',
+            }}]},
+            request=req,
+        ),
+    ]
+    post = Mock(side_effect=responses)
+    monkeypatch.setattr(pipeline.httpx, "post", post)
+    monkeypatch.setattr(pipeline.time, "sleep", lambda _s: None)
+
+    assert pipeline._vision_generate_json(
+        _kimi_settings(tmp_path), "scan", "Analyze", [img]
+    ) == {"attack_direction": "LEFT"}
+    assert post.call_count == 2
+    assert "strict JSON object only" in (
+        post.call_args.kwargs["json"]["messages"][0]["content"][0]["text"]
+    )
+
+
 def test_kimi_missing_key_raises_clear_error(tmp_path: Path) -> None:
     req = AnalyzeGameRequest(
         source="https://www.youtube.com/watch?v=demo1234567",
