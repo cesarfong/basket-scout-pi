@@ -63,7 +63,7 @@ def test_wire_jpegs_locate_rejected_increment_and_extend_clip(
 ):
     calls = []
 
-    def post(url, **kwargs):
+    async def post(url, **kwargs):
         body = kwargs["json"]
         if provider == "kimi":
             parts = body["messages"][0]["content"]
@@ -110,7 +110,7 @@ def test_wire_jpegs_locate_rejected_increment_and_extend_clip(
                  {"candidates": [{"content": {"parts": [{"text": text}]}}]})
         return httpx.Response(200, json=reply, request=httpx.Request("POST", url))
 
-    monkeypatch.setattr(pipeline.httpx, "post", post)
+    monkeypatch.setattr(pipeline, "_post_vision", post)
     plays, stats, notes, _ = _run(game, tmp_path, provider)
     assert calls == ["locate", "verify", "locate", "verify"]
     play, = plays
@@ -136,7 +136,7 @@ def test_wire_jpegs_locate_rejected_increment_and_extend_clip(
 def test_same_make_merges_compatible_roles_but_keeps_distinct_baskets_and_defense(game, tmp_path, monkeypatch):
     verified = []
 
-    def vision(settings, stage, prompt, images):
+    def vision(settings, stage, prompt, images, *, on_attempt=None):
         if stage == "scan":
             return {"scoreboard_increments_yt_sec": [104, 105], "notable_hustle_yt_sec": [110, 119]}
         if "Locate the action" in prompt:
@@ -182,7 +182,7 @@ def test_second_search_preserves_first_role_and_cannot_join_different_makes(
 ):
     verifications = 0
 
-    def vision(settings, stage, prompt, images):
+    def vision(settings, stage, prompt, images, *, on_attempt=None):
         nonlocal verifications
         if stage == "scan":
             return {"scoreboard_increments_yt_sec": [110]}
@@ -208,7 +208,7 @@ def test_second_search_preserves_first_role_and_cannot_join_different_makes(
 
 @pytest.mark.parametrize("failure", ["transport", "bad-response"])
 def test_verification_errors_are_not_missing_visual_evidence(game, tmp_path, monkeypatch, failure):
-    def vision(settings, stage, prompt, images):
+    def vision(settings, stage, prompt, images, *, on_attempt=None):
         if stage == "scan":
             return {"scoreboard_increments_yt_sec": [101]}
         if "Locate the action" in prompt:
@@ -254,7 +254,7 @@ def test_bursts_cover_duration_at_high_fps(tmp_path, monkeypatch):
 
 
 def test_no_basket_coaching_play_keeps_located_participants(game, tmp_path, monkeypatch):
-    def vision(settings, stage, prompt, images):
+    def vision(settings, stage, prompt, images, *, on_attempt=None):
         if stage == "scan":
             return {"scoreboard_increments_yt_sec": [], "notable_hustle_yt_sec": [104]}
         if "Locate the action" in prompt:
@@ -274,7 +274,7 @@ def test_no_basket_coaching_play_keeps_located_participants(game, tmp_path, monk
 def test_discarded_teammate_basket_is_listed_and_bad_keyframes_do_not_fail_the_job(
     game, tmp_path, monkeypatch,
 ):
-    def vision(settings, stage, prompt, images):
+    def vision(settings, stage, prompt, images, *, on_attempt=None):
         if stage == "scan":
             return {"scoreboard_increments_yt_sec": [104], "notable_hustle_yt_sec": [112]}
         if "Locate the action" in prompt:

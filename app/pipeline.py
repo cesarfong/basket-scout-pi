@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import math
@@ -44,6 +45,7 @@ from app.models import (
 )
 
 ProgressCallback = Callable[[JobStage, int, str], None]
+VisionAttemptCallback = Callable[[str, int], None]
 _cancel_check: ContextVar[Callable[[], None]] = ContextVar("cancel_check", default=lambda: None)
 
 
@@ -434,7 +436,7 @@ def prepare_period_videos(
     source = snapshot if snapshot.is_file() else validate_request_source(request, settings)
 
     if isinstance(source, Path):
-        on_progress(JobStage.DOWNLOADING, 15, f"Procesando archivo local: {source.name}")
+        on_progress(JobStage.DOWNLOADING, 15, "Procesando el video local...")
         if source != snapshot:
             pending = job_dir / "input.pending.mp4"
             pending.unlink(missing_ok=True)
@@ -704,7 +706,7 @@ def tile_keyframes(raw: object, grid: ZoomGrid | None) -> list[tuple[float, str,
     return out
 
 
-def _gemini_retry_delay(retry_after: str | None, attempt: int) -> float:
+def _vision_retry_delay(retry_after: str | None, attempt: int) -> float:
     if retry_after:
         try:
             if re.fullmatch(r"[0-9]+", retry_after):
@@ -738,6 +740,7 @@ def _gemini_generate_json(
     model: str,
     prompt: str,
     image_paths: list[Path],
+    on_attempt: VisionAttemptCallback | None = None,
 ) -> dict:
     """Call Gemini generateContent REST API with inline images and JSON schema."""
     _cancel_check.get()()
@@ -758,90 +761,100 @@ def _gemini_generate_json(
             "responseMimeType": "application/json",
         },
     }
-    resp: httpx.Response | None = None
-    invalid_json: json.JSONDecodeError | None = None
-    for attempt in range(3):
-        _cancel_check.get()()
-        retry_after = None
-        try:
-            resp = httpx.post(
-                url,
-                json=payload,
-                headers={"x-goog-api-key": api_key},
-                timeout=httpx.Timeout(300.0, connect=30.0),
+    def http_hint(status: int) -> str:
+        if status == 402:
+            return (
+                " Verifica que estés usando una API key estándar de Google AI Studio (empieza con AIza...) "
+                "o que el proyecto tenga facturación/cuota activa."
             )
-            if resp.status_code in {429, 500, 502, 503, 504}:
-                retry_after = resp.headers.get("Retry-After")
-            else:
-                resp.raise_for_status()
-                try:
-                    data = resp.json()
-                    text = data["candidates"][0]["content"]["parts"][0]["text"]
-                    if not isinstance(text, str):
-                        raise TypeError("El texto de la respuesta no es una cadena")
-                    return _decode_model_json(text)
-                except json.JSONDecodeError as exc:
-                    invalid_json = exc
-                    if attempt == 2:
-                        break
-                    payload["contents"][0]["parts"][0]["text"] = (
-                        prompt
-                        + "\nThe previous response was invalid JSON. Return one strict JSON object only."
-                    )
-                    resp = None
-                except (KeyError, IndexError, TypeError) as exc:
-                    invalid_json = json.JSONDecodeError(
-                        f"La respuesta del modelo no contiene texto JSON: {exc}", "", 0
-                    )
-                    if attempt == 2:
-                        break
-                    payload["contents"][0]["parts"][0]["text"] = (
-                        prompt
-                        + "\nThe previous response was malformed. Return one strict JSON object only."
-                    )
-                    resp = None
-        except httpx.HTTPStatusError:
-            if attempt == 2 or resp.status_code not in {429, 500, 502, 503, 504}:
-                break
-        except (httpx.ReadTimeout, httpx.ConnectTimeout) as exc:
-            if attempt == 2:
-                raise RuntimeError(
-                    f"Gemini API ({model}) tardó demasiado en responder (timeout tras 3 intentos)."
-                ) from exc
-        if attempt == 2:
-            break
-        deadline = time.monotonic() + _gemini_retry_delay(retry_after, attempt)
-        while (remaining := deadline - time.monotonic()) > 0:
-            _cancel_check.get()()
-            time.sleep(min(remaining, 0.25))
-    assert resp is not None
-    if invalid_json is not None and 200 <= resp.status_code < 300:
-        raise RuntimeError(
-            f"Gemini API ({model}) devolvió JSON inválido tras 3 intentos: "
-            f"{invalid_json.msg} (línea {invalid_json.lineno}, columna {invalid_json.colno})."
-        ) from invalid_json
+        if status == 404:
+            return (
+                " El modelo no existe o fue retirado. Actualiza GEMINI_SCAN_MODEL / GEMINI_AUDIT_MODEL "
+                "en tu .env con un modelo vigente (ver https://ai.google.dev/gemini-api/docs/models)."
+            )
+        return ""
+
+    return _request_vision_json(
+        f"Gemini API ({model})", url, {"x-goog-api-key": api_key}, payload, parts[0],
+        lambda resp: resp.json()["candidates"][0]["content"]["parts"][0]["text"],
+        on_attempt, http_hint,
+    )
+
+
+VISION_REQUEST_BUDGET_SEC = 180.0
+VISION_MAX_ATTEMPTS = 3
+
+
+class VisionRequestError(RuntimeError):
+    """Keep the diagnostic safe to export, separate from the provider's raw detail."""
+
+    def __init__(self, diagnostic: str, detail: str = "") -> None:
+        super().__init__(f"{diagnostic} Detalle: {detail}" if detail else diagnostic)
+        self.diagnostic = diagnostic
+
+
+def redact_activity_text(text: str, *secrets: str) -> str:
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "[redactado]")
+    text = re.sub(
+        r"(?i)(?:https?://|data:)[^\s<>\"']+"
+        r"|\bbearer\s+[^\s,;]+"
+        r"""|["']?\b(?:api[-_ ]?key|token|password|secret|authorization)["']?\s*[:=]\s*"""
+        r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)"""
+        r"|\b(?:AIza|sk-)[a-zA-Z0-9_-]{8,}|\b[a-zA-Z0-9+/=_-]{64,}\b",
+        "[redactado]", text,
+    )
+    return " ".join("".join(c if c.isprintable() else " " for c in text).split())
+
+
+def _provider_error_detail(resp: httpx.Response, headers: dict[str, str], prompt: str) -> str:
+    if len(resp.content) > 64_000:
+        return ""
     try:
-        resp.raise_for_status()
-    except httpx.HTTPStatusError as exc:
-        detail = resp.text[:400]
-        if resp.status_code == 402:
-            raise RuntimeError(
-                f"Gemini API devolvió 402 Payment Required para {model}. "
-                "Verifica que estés usando una API key estándar de Google AI Studio (empieza con AIza...) "
-                "o que el proyecto tenga facturación/cuota activa. Detalle: " + detail
-            ) from exc
-        if resp.status_code == 404:
-            raise RuntimeError(
-                f"Gemini API devolvió 404 para el modelo {model}: no existe o fue retirado. "
-                "Actualiza GEMINI_SCAN_MODEL / GEMINI_AUDIT_MODEL en tu .env con un modelo vigente "
-                "(ver https://ai.google.dev/gemini-api/docs/models). Detalle: " + detail
-            ) from exc
-        raise RuntimeError(
-            f"Error HTTP {resp.status_code} de Gemini API ({model}): {detail}"
-        ) from exc
-    data = resp.json()
-    text = data["candidates"][0]["content"]["parts"][0]["text"]
-    raise AssertionError("unreachable")
+        data = resp.json()
+    except ValueError:
+        return ""
+    error = data.get("error") if isinstance(data, dict) else None
+    if not isinstance(error, dict):
+        return ""
+
+    fields = []
+    for field in ("code", "type", "status"):
+        value = error.get(field)
+        if type(value) is int or (isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9_.-]{1,48}", value)):
+            fields.append(f"{field}={value}")
+
+    message = error.get("message")
+    if isinstance(message, str):
+        if prompt:
+            message = message.replace(prompt, "[contenido omitido]")
+        fields.append(message)
+
+    return redact_activity_text(
+        " | ".join(fields), *(value.removeprefix("Bearer ") for value in headers.values()),
+    )[:400]
+
+
+async def _post_vision(
+    url: str, *, headers: dict[str, str], json: dict, deadline: float,
+) -> httpx.Response:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(75.0, connect=15.0)) as client:
+        task = asyncio.create_task(client.post(url, json=json, headers=headers))
+        try:
+            while True:
+                _cancel_check.get()()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                done, _ = await asyncio.wait((task,), timeout=min(remaining, 0.25))
+                if done:
+                    _cancel_check.get()()
+                    return task.result()
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 def _kimi_generate_json(
@@ -850,6 +863,7 @@ def _kimi_generate_json(
     model: str,
     prompt: str,
     image_paths: list[Path],
+    on_attempt: VisionAttemptCallback | None = None,
 ) -> dict:
     """Call Kimi (Moonshot AI OpenAI-compatible) chat completions API with base64 images."""
     _cancel_check.get()()
@@ -869,76 +883,84 @@ def _kimi_generate_json(
         "messages": [{"role": "user", "content": content}],
         "response_format": {"type": "json_object"},
     }
-    resp: httpx.Response | None = None
-    invalid_json: json.JSONDecodeError | None = None
-    for attempt in range(3):
+    return _request_vision_json(
+        f"Kimi API ({model})", url, {"Authorization": f"Bearer {api_key}"}, payload, content[0],
+        lambda resp: resp.json()["choices"][0]["message"]["content"], on_attempt,
+    )
+
+
+def _request_vision_json(
+    model_label: str,
+    url: str,
+    headers: dict[str, str],
+    payload: dict,
+    prompt_part: dict,
+    extract_text: Callable[[httpx.Response], object],
+    on_attempt: VisionAttemptCallback | None,
+    http_hint: Callable[[int], str] | None = None,
+) -> dict:
+    deadline = time.monotonic() + VISION_REQUEST_BUDGET_SEC
+    requested_strict_json = False
+    last_provider_error = ""
+    original_prompt = prompt_part["text"]
+    for attempt in range(VISION_MAX_ATTEMPTS):
         _cancel_check.get()()
+        if time.monotonic() >= deadline:
+            break
+        if on_attempt is not None:
+            on_attempt(model_label, attempt + 1)
+        last_attempt = attempt + 1 == VISION_MAX_ATTEMPTS
         retry_after = None
         try:
-            resp = httpx.post(
-                url,
-                json=payload,
-                headers={"Authorization": f"Bearer {api_key}"},
-                timeout=httpx.Timeout(300.0, connect=30.0),
-            )
-            if resp.status_code in {429, 500, 502, 503, 504}:
+            resp = asyncio.run(_post_vision(url, json=payload, headers=headers, deadline=deadline))
+        except TimeoutError:
+            break
+        except httpx.TimeoutException as exc:
+            if last_attempt:
+                raise VisionRequestError(
+                    f"{model_label} tardó demasiado en responder (timeout tras {VISION_MAX_ATTEMPTS} intentos)."
+                ) from exc
+        except httpx.RequestError as exc:
+            raise VisionRequestError(
+                f"No se pudo consultar {model_label} ({type(exc).__name__}).", str(exc),
+            ) from exc
+        else:
+            try:
+                resp.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                hint = http_hint(resp.status_code) if http_hint else ""
+                detail = _provider_error_detail(resp, headers, original_prompt)
+                last_provider_error = f"Error HTTP {resp.status_code} de {model_label}.{hint}"
+                if detail:
+                    last_provider_error += f" Proveedor: {detail}"
+                if last_attempt or resp.status_code not in {429, 500, 502, 503, 504}:
+                    raise VisionRequestError(last_provider_error) from exc
                 retry_after = resp.headers.get("Retry-After")
             else:
-                resp.raise_for_status()
-                data = resp.json()
-                text = data["choices"][0]["message"]["content"]
                 try:
+                    text = extract_text(resp)
+                    if not isinstance(text, str):
+                        raise TypeError("El texto de la respuesta no es una cadena")
                     return _decode_model_json(text)
-                except json.JSONDecodeError as exc:
-                    invalid_json = exc
-                    if attempt == 2:
-                        break
-                    payload["messages"][0]["content"][0]["text"] = (
-                        prompt
-                        + "\nThe previous response was invalid JSON. Return one strict JSON object only."
-                    )
-                    resp = None
-                except (KeyError, IndexError, TypeError) as exc:
-                    invalid_json = json.JSONDecodeError(
-                        f"La respuesta del modelo no contiene texto JSON: {exc}", "", 0
-                    )
-                    if attempt == 2:
-                        break
-                    payload["messages"][0]["content"][0]["text"] = (
-                        prompt
-                        + "\nThe previous response was malformed. Return one strict JSON object only."
-                    )
-                    resp = None
-        except httpx.HTTPStatusError:
-            if attempt == 2 or resp.status_code not in {429, 500, 502, 503, 504}:
-                break
-        except (httpx.ReadTimeout, httpx.ConnectTimeout) as exc:
-            if attempt == 2:
-                raise RuntimeError(
-                    f"Kimi API ({model}) tardó demasiado en responder (timeout tras 3 intentos)."
-                ) from exc
-        if attempt == 2:
-            break
-        deadline = time.monotonic() + _gemini_retry_delay(retry_after, attempt)
-        while (remaining := deadline - time.monotonic()) > 0:
+                except (ValueError, KeyError, IndexError, TypeError) as exc:
+                    if last_attempt:
+                        raise VisionRequestError(
+                            f"{model_label} devolvió JSON inválido tras {VISION_MAX_ATTEMPTS} intentos.",
+                            str(exc),
+                        ) from exc
+                    if not requested_strict_json:
+                        prompt_part["text"] += (
+                            "\nThe previous response was malformed. Return one strict JSON object only."
+                        )
+                        requested_strict_json = True
+        retry_at = min(deadline, time.monotonic() + _vision_retry_delay(retry_after, attempt))
+        while (remaining := retry_at - time.monotonic()) > 0:
             _cancel_check.get()()
             time.sleep(min(remaining, 0.25))
-    assert resp is not None
-    if invalid_json is not None:
-        raise RuntimeError(
-            f"Kimi API ({model}) devolvió JSON inválido tras 3 intentos: "
-            f"{invalid_json.msg} (línea {invalid_json.lineno}, columna {invalid_json.colno})."
-        ) from invalid_json
-    try:
-        resp.raise_for_status()
-    except httpx.HTTPStatusError as exc:
-        detail = resp.text[:400]
-        raise RuntimeError(
-            f"Error HTTP {resp.status_code} de Kimi API ({model}): {detail}"
-        ) from exc
-    data = resp.json()
-    text = data["choices"][0]["message"]["content"]
-    raise AssertionError("unreachable")
+    diagnostic = f"{model_label} agotó el límite de {VISION_REQUEST_BUDGET_SEC:g} s de la solicitud."
+    if last_provider_error:
+        diagnostic += f" Última respuesta de error: {last_provider_error}"
+    raise VisionRequestError(diagnostic)
 
 
 def _vision_generate_json(
@@ -946,20 +968,22 @@ def _vision_generate_json(
     stage: str,
     prompt: str,
     image_paths: list[Path],
+    *,
+    on_attempt: VisionAttemptCallback | None = None,
 ) -> dict:
     """Dispatch vision JSON call to Gemini or Kimi according to VISION_PROVIDER."""
     provider = (settings.vision_provider or "gemini").strip().lower()
     if provider == "kimi":
         model = settings.kimi_scan_model if stage == "scan" else settings.kimi_audit_model
         return _kimi_generate_json(
-            settings.kimi_api_key, settings.kimi_base_url, model, prompt, image_paths
+            settings.kimi_api_key, settings.kimi_base_url, model, prompt, image_paths, on_attempt
         )
     if provider != "gemini":
         raise RuntimeError(
             f"VISION_PROVIDER='{settings.vision_provider}' no soportado. Usa 'gemini' o 'kimi'."
         )
     model = settings.gemini_scan_model if stage == "scan" else settings.gemini_audit_model
-    return _gemini_generate_json(settings.gemini_api_key, model, prompt, image_paths)
+    return _gemini_generate_json(settings.gemini_api_key, model, prompt, image_paths, on_attempt)
 
 
 SCAN_SHEETS_PER_CALL = 2
@@ -1009,12 +1033,7 @@ def _scan_period_batches(
         pct = _audit_progress_pct(period_idx, n_periods, 0.5 * b_idx / len(batches))
         saved = _checkpoint(job_dir, f"scan-{period_idx}-{b_idx}") if job_dir else None
         cached = saved is not None and saved.exists()
-        if not cached:
-            on_progress(
-                JobStage.AUDITING, pct,
-                f"Detectando dirección de aro y canastas en {label} "
-                f"(YT {format_mmss(start)}–{format_mmss(end)})...",
-            )
+        segment = f"{label} (YT {format_mmss(start)}–{format_mmss(end)})"
         roster_lines = "\n".join(
             f"- {p.name} (#{p.number}, {p.uniform}; {p.shoes}; {p.socks})"
             for p in request.players
@@ -1030,8 +1049,16 @@ def _scan_period_batches(
             '  "scoreboard_increments_yt_sec": [every integer YouTube second when this team\'s score increases or scores a visible basket],\n'
             '  "notable_hustle_yt_sec": [up to 3 integer YouTube seconds where a tracked player drives, rebounds, steals, defends, or has a coachable moment].'
         )
-        res = (_load_checkpoint(saved) if saved is not None and cached
-               else _vision_generate_json(settings, "scan", prompt, batch))
+        if saved is not None and cached:
+            res = _load_checkpoint(saved)
+        else:
+            def report_attempt(model_label: str, attempt: int) -> None:
+                on_progress(
+                    JobStage.AUDITING, pct,
+                    f"Consultando {model_label} para {segment}. Intento {attempt}/{VISION_MAX_ATTEMPTS}.",
+                )
+
+            res = _vision_generate_json(settings, "scan", prompt, batch, on_attempt=report_attempt)
         if not isinstance(res, dict) or "error" in res or not {
             "scoreboard_increments_yt_sec", "notable_hustle_yt_sec"
         } & res.keys():
@@ -1540,6 +1567,10 @@ def _audit_with_gemini(
             return hit
 
         stage2_results = {}
+        on_progress(
+            JobStage.AUDITING, _audit_progress_pct(idx, len(period_videos), 0.5),
+            f"Revisando {total_cands} jugadas en {label}...",
+        )
         pool = ThreadPoolExecutor(max_workers=min(3, total_cands))
         try:
             fut_map = {
@@ -1553,7 +1584,7 @@ def _audit_with_gemini(
                 on_progress(
                     JobStage.AUDITING,
                     pct,
-                    f"Auditando jugada {done_count}/{total_cands} en {label} (YT {format_mmss(yt_sec)})...",
+                    f"Jugada revisada {done_count}/{total_cands} en {label} (YT {format_mmss(yt_sec)}).",
                 )
         finally:
             pool.shutdown(wait=True, cancel_futures=True)

@@ -29,6 +29,12 @@ WEB_BASE_URL=
 ```
 Sustituye el host por el de tu Funnel. El prefijo `/basket-scout` forma parte de la URL pública; el proxy debe quitarlo **una sola vez** al reenviar a `http://127.0.0.1:8080` y conservar el encabezado `Host` público. No abras 8080 en el router. Para pruebas de la API local sin Funnel puedes usar `PUBLIC_BASE_URL=http://localhost:8080`.
 
+Para usar Kimi en lugar de Gemini, configura `VISION_PROVIDER=kimi` y `KIMI_API_KEY` en el `.env` del servidor y reinicia el servicio. Las variables del proceso tienen prioridad sobre `.env`.
+
+Con cualquier proveedor de visión, el progreso del escaneo muestra el proveedor, el modelo y el número de intento. Cada consulta de visión dispone de hasta 180 segundos en total, incluidos los reintentos. **Detener análisis** interrumpe también las consultas en curso. Si se agota el plazo, puedes reanudar el análisis sin repetir los lotes ya guardados.
+
+La pantalla web de progreso muestra **Actividad del análisis** a la derecha (debajo del avance en pantallas estrechas). Guarda las últimas 100 actualizaciones con hora UTC y conserva el historial al reanudar. Si el análisis falla, **Descargar registro (.txt)** exporta esa actividad y un diagnóstico. Para errores del proveedor incluye el estado HTTP y, si están disponibles, el código, tipo y mensaje de error con credenciales y enlaces ocultos. No adjunta el cuerpo completo de la respuesta.
+
 **La web viene deshabilitada.** Si confías en **todas** las aplicaciones del mismo origen HTTPS (incluida la que atiende `/` en 8002), establece `WEB_BASE_URL` igual a `PUBLIC_BASE_URL`. Una ruta no aísla aplicaciones en el navegador. Si 8002 no es de confianza, deja la web deshabilitada en ese nombre: configura otro nombre HTTPS de confianza en 443 que apunte al mismo backend, y usa su URL como `WEB_BASE_URL`. Claude conserva su endpoint actual en ambos casos.
 
 ---

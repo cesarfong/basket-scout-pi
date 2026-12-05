@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import replace
+from datetime import datetime, timezone
 from unittest.mock import Mock
 
 import pytest
@@ -11,7 +12,7 @@ from fastapi.testclient import TestClient
 from app import web
 from app.auth import Credentials
 from app.config import Settings
-from app.models import AnalyzeGameRequest, GameSummary, JobStage, JobState
+from app.models import AnalyzeGameRequest, GameSummary, JobActivity, JobStage, JobState
 
 
 ORIGIN = "https://web.test:8443"
@@ -22,7 +23,8 @@ PREFIX = "/scout"
 def site(tmp_path):
     registry = Credentials.create(tmp_path / "auth.sqlite3")
     cfg = Settings("", "", "", "127.0.0.1", 8080, "https://machine.test/api-prefix",
-                   tmp_path, "ffmpeg", registry.path, ORIGIN + PREFIX)
+                   tmp_path, "ffmpeg", registry.path, ORIGIN + PREFIX,
+                   kimi_api_key="custom-vision-credential")
     manager = Mock(settings=cfg)
     manager.list_jobs.return_value = []
     app = FastAPI()
@@ -258,6 +260,48 @@ def test_dynamic_html_and_internal_links(site):
     page = client.get(PREFIX + "/games/demo")
     assert marker not in page.text and r"\u003cb" in page.text and "&lt;b" in page.text
     assert f'href="{PREFIX}/media/demo/Final%201.mp4?download=1"' in page.text
+
+
+def test_activity_panel_and_failed_job_download(site):
+    client, auth, manager = site
+    key = auth.issue("rita", "web", {"read"})
+    req = AnalyzeGameRequest(source="https://youtu.be/abcdef01234", title="Título privado")
+    now = datetime.now(timezone.utc)
+    job = JobState(
+        job_id="demo", title=req.title, source=req.source, request=req, stage=JobStage.AUDITING,
+        activity=[JobActivity(timestamp=now, message="Storyboards listos"),
+                  JobActivity(timestamp=now, message="Consultando <modelo> · Intento 2/3"),
+                  JobActivity(timestamp=now, message=(
+                      "Renderizado clip: https://example.test/?token=private custom-vision-credential"
+                  ))],
+    )
+    manager.get_job.return_value = job
+    page_url = PREFIX + "/games/demo"
+    export_url = PREFIX + "/web/games/demo/activity.txt"
+    assert client.get(export_url).status_code == 401
+    assert _login(client, key).status_code == 303
+
+    page = client.get(page_url).text
+    assert "Actividad del análisis" in page and "Se actualiza solo cada 4 s" in page
+    assert page.index("Consultando &lt;modelo&gt;") < page.index("Storyboards listos")
+    assert "Descargar registro" not in page
+    assert client.get(export_url).status_code == 404
+
+    job.stage = JobStage.FAILED
+    job.error = "respuesta privada del proveedor"
+    assert f'href="{export_url}"' in client.get(page_url).text
+    result = client.get(export_url)
+    assert result.status_code == 200 and result.headers["content-type"].startswith("text/plain")
+    assert result.headers["content-disposition"] == 'attachment; filename="basket-scout-demo.txt"'
+    assert result.text.index("Storyboards listos") < result.text.index("Consultando <modelo>")
+    assert "Renderizado clip:" in result.text
+    assert "example.test" not in result.text and "custom-vision-credential" not in result.text
+    assert now.isoformat() in result.text
+    assert all(value not in result.text for value in (job.error, req.title, req.source))
+
+    job.activity.clear()
+    assert "Todavía no hay actividad registrada" in client.get(page_url).text
+    assert client.get(export_url).status_code == 404
 
 
 def test_reviewed_baskets_table_is_rendered_and_escaped(site):

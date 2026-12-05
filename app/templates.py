@@ -751,6 +751,11 @@ _STAGE_ORDER = {stage: i for i, (stage, _, _) in enumerate(_STEPS)}
 
 _PROGRESS_CSS = """
 <style>
+.progress-grid { display:grid; grid-template-columns:minmax(0, 2fr) minmax(245px, 1fr); gap:20px; align-items:start; }
+.activity-list { display:grid; gap:0; max-height:420px; overflow:auto; list-style:none; margin:0; padding:0; }
+.activity-list li { padding:8px 0; border-top:1px solid var(--border); overflow-wrap:anywhere; }
+.activity-list time { display:block; font-variant-numeric:tabular-nums; }
+@media (max-width: 720px) { .progress-grid { grid-template-columns:minmax(0, 1fr); } }
 .steps { list-style:none; margin:0; padding:0; }
 .steps li { display:flex; gap:14px; }
 .rail { display:flex; flex-direction:column; align-items:center; }
@@ -788,6 +793,17 @@ def _resume_control(job: JobState) -> str:
 def _rename_control(job: JobState) -> str:
     return (f'<button type="button" class="btn" data-rename="{_e(job.job_id)}" '
             f'data-title="{_e(job.title)}">Editar título</button>')
+
+
+def _render_activity(job: JobState) -> str:
+    if not job.activity:
+        return '<p class="small soft" style="margin:0">Todavía no hay actividad registrada.</p>'
+    entries = "".join(
+        f'<li><time class="muted" datetime="{_e(entry.timestamp.isoformat())}">'
+        f'{entry.timestamp:%H:%M:%S} UTC</time>{_e(entry.message)}</li>'
+        for entry in reversed(job.activity)
+    )
+    return f'<ol class="activity-list small" aria-label="Actividad reciente">{entries}</ol>'
 
 
 def _render_progress_page(job: JobState, prefix: str, csrf: str, nonce: str) -> str:
@@ -837,6 +853,10 @@ def _render_progress_page(job: JobState, prefix: str, csrf: str, nonce: str) -> 
             f'<a class="btn" href="{_e(prefix)}/?from={quote(job.job_id, safe="")}">Empezar desde cero</a>'
             f'<a class="btn" href="{_e(prefix)}/">Volver al inicio</a></div>'
         )
+    download_activity = ""
+    if job.stage == JobStage.FAILED and job.activity:
+        activity_url = f'{_e(prefix)}/web/games/{quote(job.job_id, safe="")}/activity.txt'
+        download_activity = f'<a class="btn" href="{activity_url}">Descargar registro (.txt)</a>'
     live = "" if failed or job.stage == JobStage.COMPLETED else (
         '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">'
         '<span class="small muted" style="display:inline-flex;align-items:center;gap:8px;background:var(--card);'
@@ -857,8 +877,8 @@ def _render_progress_page(job: JobState, prefix: str, csrf: str, nonce: str) -> 
     </div>
     {_rename_control(job)} {live}
   </div>
-  <div class="row">
-    <section class="panel main-col stack" style="gap:20px;padding:24px">
+  <div class="progress-grid">
+    <section class="panel stack" style="gap:20px;padding:24px">
       <div style="display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 14px">
         <span class="display" style="font-size:64px;line-height:1;color:{pct_color}">{job.progress_pct}%</span>
         <div style="display:flex;flex-direction:column;gap:4px;min-width:0">
@@ -872,7 +892,13 @@ def _render_progress_page(job: JobState, prefix: str, csrf: str, nonce: str) -> 
       {error_html}
       <ol class="steps">{"".join(items)}</ol>
     </section>
-    <aside class="side-col stack" style="gap:16px">
+    <aside class="stack" style="gap:16px">
+      <section class="panel stack" style="gap:8px" aria-labelledby="activity-title">
+        <h2 id="activity-title" style="font-size:16px">Actividad del análisis</h2>
+        <p class="small muted" style="margin:0">Lo más reciente primero</p>
+        {_render_activity(job)}
+        {download_activity}
+      </section>
       <section class="panel stack" style="gap:8px">
         <h2 style="font-size:16px">Cómo evitamos errores</h2>
         <p class="small soft" style="margin:0">Las canastas nunca se adivinan: primero se detecta cada subida real del marcador y luego se verifica con zoom 2.5× sobre el aro atacado quién soltó el balón.</p>

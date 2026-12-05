@@ -1,4 +1,4 @@
-from unittest.mock import Mock, call
+from unittest.mock import AsyncMock, Mock, call
 
 import httpx
 import pytest
@@ -46,15 +46,13 @@ def malformed_response(text):
     (response(504, "0"), 0),
 ])
 def test_retry_recovers(monkeypatch, clock, failure, delay):
-    post = Mock(side_effect=[failure, response(200)])
-    monkeypatch.setattr(pipeline.httpx, "post", post)
+    post = AsyncMock(side_effect=[failure, response(200)])
+    monkeypatch.setattr(pipeline, "_post_vision", post)
 
     assert pipeline._gemini_generate_json("key", "model", "prompt", []) == {"ok": True}
     assert clock.monotonic() == delay
     assert post.call_count == 2
-    for attempt in post.call_args_list:
-        timeout = attempt.kwargs["timeout"]
-        assert (timeout.connect, timeout.read) == (30, 300)
+    assert [attempt.kwargs["deadline"] for attempt in post.call_args_list] == [180, 180]
 
 
 @pytest.mark.parametrize(("failure", "message"), [
@@ -64,13 +62,13 @@ def test_retry_recovers(monkeypatch, clock, failure, delay):
 def test_retry_exhaustion(monkeypatch, clock, failure, message):
     attempts = []
 
-    def post(*args, **kwargs):
+    async def post(*args, **kwargs):
         attempts.append(clock.monotonic())
         if isinstance(failure, Exception):
             raise failure
         return failure
 
-    monkeypatch.setattr(pipeline.httpx, "post", post)
+    monkeypatch.setattr(pipeline, "_post_vision", post)
     with pytest.raises(RuntimeError, match=message):
         pipeline._gemini_generate_json("key", "model", "prompt", [])
     assert attempts == [0, 1, 3]
@@ -78,8 +76,8 @@ def test_retry_exhaustion(monkeypatch, clock, failure, message):
 
 
 def test_non_retryable_status_fails_immediately(monkeypatch, clock):
-    post = Mock(return_value=response(403))
-    monkeypatch.setattr(pipeline.httpx, "post", post)
+    post = AsyncMock(return_value=response(403))
+    monkeypatch.setattr(pipeline, "_post_vision", post)
     with pytest.raises(RuntimeError, match="HTTP 403"):
         pipeline._gemini_generate_json("key", "model", "prompt", [])
     post.assert_called_once()
@@ -87,11 +85,11 @@ def test_non_retryable_status_fails_immediately(monkeypatch, clock):
 
 
 def test_malformed_json_is_retried_and_code_fences_are_removed(monkeypatch, clock):
-    post = Mock(side_effect=[
+    post = AsyncMock(side_effect=[
         malformed_response('{"ok": true,\n "broken" nope}'),
         malformed_response('Aquí está el resultado:\n```json\n{"ok": true}\n```'),
     ])
-    monkeypatch.setattr(pipeline.httpx, "post", post)
+    monkeypatch.setattr(pipeline, "_post_vision", post)
 
     assert pipeline._gemini_generate_json("key", "model", "prompt", []) == {"ok": True}
     assert post.call_count == 2
@@ -100,8 +98,8 @@ def test_malformed_json_is_retried_and_code_fences_are_removed(monkeypatch, cloc
 
 
 def test_malformed_json_exhaustion_has_clear_error(monkeypatch, clock):
-    post = Mock(return_value=malformed_response('{"ok" true}'))
-    monkeypatch.setattr(pipeline.httpx, "post", post)
+    post = AsyncMock(return_value=malformed_response('{"ok" true}'))
+    monkeypatch.setattr(pipeline, "_post_vision", post)
 
     with pytest.raises(RuntimeError, match=r"Gemini API .* JSON inválido tras 3 intentos"):
         pipeline._gemini_generate_json("key", "model", "prompt", [])
@@ -109,8 +107,8 @@ def test_malformed_json_exhaustion_has_clear_error(monkeypatch, clock):
 
 
 def test_cancellation_interrupts_retry_wait(monkeypatch, clock):
-    post = Mock(return_value=response(429, "60"))
-    monkeypatch.setattr(pipeline.httpx, "post", post)
+    post = AsyncMock(return_value=response(429, "60"))
+    monkeypatch.setattr(pipeline, "_post_vision", post)
 
     def check():
         if clock.monotonic() > 0:
@@ -120,3 +118,18 @@ def test_cancellation_interrupts_retry_wait(monkeypatch, clock):
         pipeline._gemini_generate_json("key", "model", "prompt", [])
     post.assert_called_once()
     assert clock.sleep.call_args_list == [call(0.25)]
+
+
+def test_retry_after_cannot_extend_request_budget(monkeypatch, clock):
+    failure = httpx.Response(
+        429, headers={"Retry-After": "600"},
+        json={"error": {"status": "RESOURCE_EXHAUSTED", "message": "Quota exceeded"}},
+        request=httpx.Request("POST", "https://example.test"),
+    )
+    post = AsyncMock(return_value=failure)
+    monkeypatch.setattr(pipeline, "_post_vision", post)
+    with pytest.raises(pipeline.VisionRequestError, match="Gemini API .* agotó el límite de 180 s") as err:
+        pipeline._gemini_generate_json("key", "model", "prompt", [])
+    post.assert_awaited_once()
+    assert clock.monotonic() == 180
+    assert "HTTP 429" in err.value.diagnostic and "Quota exceeded" in err.value.diagnostic
