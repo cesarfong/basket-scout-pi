@@ -147,7 +147,8 @@ def test_kimi_diagnostic_includes_provider_message_without_sensitive_details(tmp
         "type": "authentication_error", "code": "invalid_api_key",
         "message": (
             f"API key rejected: {key}. See https://example.test/?token=private "
-            f"or data:image/jpeg;base64,abc. Echo: {prompt}. secret: \"two words\""
+            f"or data:image/jpeg;base64,abc. Echo: {prompt}. "
+            r'{"password": "two \"quoted\" words", "secret": "another value"}'
         ),
         "extra": "arbitrary response data",
     }})
@@ -160,7 +161,7 @@ def test_kimi_diagnostic_includes_provider_message_without_sensitive_details(tmp
     assert "code=invalid_api_key" in diagnostic and "type=authentication_error" in diagnostic
     assert "API key rejected" in diagnostic
     assert all(value not in diagnostic for value in (
-        key, prompt, "https://", "data:image", "two words", "arbitrary response data",
+        key, prompt, "https://", "data:image", "quoted", "another value", "arbitrary response data",
     ))
 
 

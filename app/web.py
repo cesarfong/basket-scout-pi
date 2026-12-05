@@ -22,6 +22,7 @@ from app.config import Settings
 from app.jobs import JobCapacityError, JobManager, JobResumeError
 from app.media import PREVIEW_FILENAME, WEB_JOB_ID, annotated_media_path, preview_url_path
 from app.models import AnalyzeGameRequest, JobStage
+from app.pipeline import redact_activity_text
 from app.templates import render_game_dashboard, render_home_page, render_login
 
 
@@ -172,7 +173,11 @@ def register_web(app: FastAPI, cfg: Settings, manager: JobManager, auth: Credent
             "Basket Scout - Actividad del análisis",
             f"ID: {job.job_id} | Estado: {job.stage.value} | Avance: {job.progress_pct}%",
             "",
-            *(f"{entry.timestamp.isoformat()}  {entry.message}" for entry in job.activity),
+            *(
+                f"{entry.timestamp.isoformat()}  "
+                f"{redact_activity_text(entry.message, cfg.gemini_api_key, cfg.kimi_api_key)}"
+                for entry in job.activity
+            ),
         ]
         return Response(
             "\n".join(lines) + "\n", media_type="text/plain",

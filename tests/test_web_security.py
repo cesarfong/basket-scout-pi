@@ -23,7 +23,8 @@ PREFIX = "/scout"
 def site(tmp_path):
     registry = Credentials.create(tmp_path / "auth.sqlite3")
     cfg = Settings("", "", "", "127.0.0.1", 8080, "https://machine.test/api-prefix",
-                   tmp_path, "ffmpeg", registry.path, ORIGIN + PREFIX)
+                   tmp_path, "ffmpeg", registry.path, ORIGIN + PREFIX,
+                   kimi_api_key="custom-vision-credential")
     manager = Mock(settings=cfg)
     manager.list_jobs.return_value = []
     app = FastAPI()
@@ -269,7 +270,10 @@ def test_activity_panel_and_failed_job_download(site):
     job = JobState(
         job_id="demo", title=req.title, source=req.source, request=req, stage=JobStage.AUDITING,
         activity=[JobActivity(timestamp=now, message="Storyboards listos"),
-                  JobActivity(timestamp=now, message="Consultando <modelo> · Intento 2/3")],
+                  JobActivity(timestamp=now, message="Consultando <modelo> · Intento 2/3"),
+                  JobActivity(timestamp=now, message=(
+                      "Renderizado clip: https://example.test/?token=private custom-vision-credential"
+                  ))],
     )
     manager.get_job.return_value = job
     page_url = PREFIX + "/games/demo"
@@ -290,6 +294,8 @@ def test_activity_panel_and_failed_job_download(site):
     assert result.status_code == 200 and result.headers["content-type"].startswith("text/plain")
     assert result.headers["content-disposition"] == 'attachment; filename="basket-scout-demo.txt"'
     assert result.text.index("Storyboards listos") < result.text.index("Consultando <modelo>")
+    assert "Renderizado clip:" in result.text
+    assert "example.test" not in result.text and "custom-vision-credential" not in result.text
     assert now.isoformat() in result.text
     assert all(value not in result.text for value in (job.error, req.title, req.source))
 

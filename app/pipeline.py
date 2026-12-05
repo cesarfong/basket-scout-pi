@@ -793,6 +793,21 @@ class VisionRequestError(RuntimeError):
         self.diagnostic = diagnostic
 
 
+def redact_activity_text(text: str, *secrets: str) -> str:
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "[redactado]")
+    text = re.sub(
+        r"(?i)(?:https?://|data:)[^\s<>\"']+"
+        r"|\bbearer\s+[^\s,;]+"
+        r"""|["']?\b(?:api[-_ ]?key|token|password|secret|authorization)["']?\s*[:=]\s*"""
+        r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)"""
+        r"|\b(?:AIza|sk-)[a-zA-Z0-9_-]{8,}|\b[a-zA-Z0-9+/=_-]{64,}\b",
+        "[redactado]", text,
+    )
+    return " ".join("".join(c if c.isprintable() else " " for c in text).split())
+
+
 def _provider_error_detail(resp: httpx.Response, headers: dict[str, str], prompt: str) -> str:
     if len(resp.content) > 64_000:
         return ""
@@ -816,19 +831,9 @@ def _provider_error_detail(resp: httpx.Response, headers: dict[str, str], prompt
             message = message.replace(prompt, "[contenido omitido]")
         fields.append(message)
 
-    detail = " | ".join(fields)
-    for value in headers.values():
-        secret = value.removeprefix("Bearer ")
-        if secret:
-            detail = detail.replace(secret, "[redactado]")
-    detail = re.sub(
-        r"(?i)(?:https?://|data:)[^\s<>\"']+"
-        r"|\bbearer\s+[^\s,;]+"
-        r"""|\b(?:api[-_ ]?key|token|password|secret|authorization)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)"""
-        r"|\b(?:AIza|sk-)[a-zA-Z0-9_-]{8,}|\b[a-zA-Z0-9+/=_-]{64,}\b",
-        "[redactado]", detail,
-    )
-    return " ".join("".join(c if c.isprintable() else " " for c in detail).split())[:400]
+    return redact_activity_text(
+        " | ".join(fields), *(value.removeprefix("Bearer ") for value in headers.values()),
+    )[:400]
 
 
 async def _post_vision(
