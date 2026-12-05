@@ -1028,7 +1028,11 @@ def resolve_attribution(res: dict, tracked: set[str], sheets: list[FrameSheet]) 
             i = int(match[1]) if match else None
         else:
             i = value
-        return i if type(i) is int and i in shown else None
+        if type(i) is not int or i not in shown:
+            return None
+        # Keep validated references numeric for downstream audit consumers.
+        res[key] = i
+        return i
 
     def identity(role, action, field):
         identity_frame = reference(field)
