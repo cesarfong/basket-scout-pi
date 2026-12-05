@@ -600,12 +600,10 @@ def _job_card(job: JobState, queue_pos: int | None, prefix: str) -> str:
 
 def render_home_page(
     jobs: list[JobState], public_base_url: str, prefill: JobState | None = None,
-    *, prefix: str = "", csrf: str = "", nonce: str = ""
+    *, queue_positions: dict[str, int], prefix: str = "", csrf: str = "", nonce: str = ""
 ) -> str:
     """Render the home page with the game form (optionally pre-filled from a past job) and history."""
-    queued = sorted((j for j in jobs if j.stage == JobStage.QUEUED), key=lambda j: j.created_at)
-    queue_pos = {j.job_id: i for i, j in enumerate(queued, start=1)}
-    cards = "\n".join(_job_card(j, queue_pos.get(j.job_id), prefix) for j in jobs)
+    cards = "\n".join(_job_card(j, queue_positions.get(j.job_id), prefix) for j in jobs)
     if not cards:
         cards = '<p class="muted" style="margin:0">Aún no hay partidos. Envía el primero aquí o desde Claude con <code>analyze_game</code>.</p>'
     search_html = (

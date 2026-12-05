@@ -93,6 +93,10 @@ class JobManager:
         jobs.sort(key=lambda j: j.created_at, reverse=True)
         return jobs
 
+    def queue_positions(self) -> dict[str, int]:
+        with self._lock:
+            return {job_id: pos for pos, (job_id, _) in enumerate(self._pending, start=1)}
+
     def submit(self, request: AnalyzeGameRequest) -> JobState:
         """Queue a new analysis job and start processing in the background."""
         job_id = uuid.uuid4().hex[:10]

@@ -97,6 +97,7 @@ def test_resume_respects_capacity_and_rejects_legacy_jobs(cfg, monkeypatch):
     assert manager.get_job(stopped.job_id).stage == JobStage.CANCELLED
     manager.cancel(waiting[0].job_id)
     assert manager.resume(stopped.job_id).stage == JobStage.QUEUED
+    assert manager.queue_positions() == {waiting[1].job_id: 1, waiting[2].job_id: 2, stopped.job_id: 3}
     with pytest.raises(jobs.JobResumeError):
         manager.resume(stopped.job_id)
     old = manager.get_job(waiting[0].job_id)

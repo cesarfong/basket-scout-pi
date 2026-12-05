@@ -1533,6 +1533,9 @@ def _audit_with_gemini(
                 return hit
             hit = _audit_candidate(settings, video, label, sec, candidates[sec], roster_desc,
                                    tracked_numbers, zoom_dir)
+            if hit.include:
+                # Final clip IDs are assigned after candidates for the same basket are merged.
+                PlayEvent(play_id=f"{label}_{sec}", period=label, **hit.event)
             _save_checkpoint(saved, TypeAdapter(_Audited).dump_python(hit, mode="json"))
             return hit
 

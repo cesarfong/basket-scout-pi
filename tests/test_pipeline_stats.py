@@ -343,6 +343,26 @@ def test_resume_audit_keeps_finished_batches_and_candidates(tmp_path, monkeypatc
     assert [r.yt_sec for r in reviewed] == [10, 130]
 
 
+def test_resume_retries_invalid_included_event(tmp_path, monkeypatch, audit_media_stub):
+    from pydantic import ValidationError
+
+    replies = iter([None, "Buen rebote"])
+    def vision(settings, stage, prompt, images):
+        if stage == "scan":
+            return {"notable_hustle_yt_sec": [10]}
+        return {"include_clip": True, "category": "REBOTE", "title": next(replies)}
+
+    monkeypatch.setattr(pipeline, "build_zoom_grid", lambda *args: None)
+    monkeypatch.setattr(pipeline, "_vision_generate_json", vision)
+    args = (_settings(tmp_path), AnalyzeGameRequest(source="game.mp4"),
+            [{"label": "P1", "path": tmp_path / "game.mp4", "yt_offset": 0}],
+            {"P1": [tmp_path / "sheet.jpg"]}, tmp_path, lambda *args: None)
+    with pytest.raises(ValidationError, match="title"):
+        pipeline._audit_with_gemini(*args)
+    plays, *_ = pipeline._audit_with_gemini(*args)
+    assert [p.title for p in plays] == ["Buen rebote"]
+
+
 def test_scan_and_audit_progress_stays_monotonic_across_periods(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audit_media_stub,
 ) -> None:

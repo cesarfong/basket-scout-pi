@@ -152,7 +152,8 @@ def register_web(app: FastAPI, cfg: Settings, manager: JobManager, auth: Credent
     def home(request: Request) -> str:
         from_job = request.query_params.get("from")
         prefill = manager.get_job(_job_id(from_job)) if from_job else None
-        return render_home_page(manager.list_jobs(), cfg.public_base_url, prefill, **page_options(request))
+        return render_home_page(manager.list_jobs(), cfg.public_base_url, prefill,
+                                queue_positions=manager.queue_positions(), **page_options(request))
 
     @site.get("/games/{job_id}", response_class=HTMLResponse)
     def dashboard(request: Request, job_id: str) -> str:
