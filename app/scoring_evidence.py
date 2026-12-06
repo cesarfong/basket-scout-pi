@@ -5,7 +5,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-BURST_SEC = 1.6  # Locator times are approximate: ±0.8 s around each estimated moment.
+BURST_SEC = 1.8  # Locator times come from ~1.09s-spaced tiles: ±0.9 s covers rounding error cleanly.
+BURST_TILE_W, BURST_TILE_H = 640, 540
+BURST_HEADER_H = 24
+BURST_CROP_FRACTION = 0.65
 
 
 @dataclass(frozen=True)
@@ -57,8 +60,9 @@ class FrameSheet:
 def build_bursts(
     video: FramePeriod, window: tuple[float, float], centers: list[float],
     prefix: Path, check: Callable[[], None], font,
+    direction: str | None = None,
 ) -> list[FrameSheet]:
-    """Seek once per burst, then read every frame sequentially at the MP4's own FPS."""
+    """Seek once per burst, crop to the offensive court when known, and read consecutive frames."""
     import cv2
     from PIL import Image, ImageDraw
 
@@ -78,24 +82,30 @@ def build_bursts(
         if not groups or index != groups[-1][-1] + 1 or len(groups[-1]) == 12:
             groups.append([])
         groups[-1].append(index)
+    row_h = BURST_TILE_H + BURST_HEADER_H
     cap = cv2.VideoCapture(str(video.path))
     result = []
     try:
         for group in groups:
             if not cap.set(cv2.CAP_PROP_POS_FRAMES, group[0]):
                 raise RuntimeError(f"No se pudo localizar el fotograma F{group[0]}.")
-            sheet = Image.new("RGB", (4 * 640, math.ceil(len(group) / 4) * 384), (10, 15, 28))
+            sheet = Image.new("RGB", (4 * BURST_TILE_W, math.ceil(len(group) / 4) * row_h), (10, 15, 28))
             draw = ImageDraw.Draw(sheet)
             for position, index in enumerate(group):
                 check()
                 ok, frame = cap.read()
                 if not ok or round(cap.get(cv2.CAP_PROP_POS_FRAMES)) != index + 1:
                     raise RuntimeError(f"No se pudo decodificar el fotograma F{index}.")
+                if direction in ("LEFT", "RIGHT"):
+                    width = frame.shape[1]
+                    crop_w = max(1, int(width * BURST_CROP_FRACTION))
+                    x0 = 0 if direction == "LEFT" else width - crop_w
+                    frame = frame[:, x0:x0 + crop_w]
                 rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                tile = Image.fromarray(rgb).resize((640, 360), Image.Resampling.BICUBIC)
-                x, y = (position % 4) * 640, (position // 4) * 384
+                tile = Image.fromarray(rgb).resize((BURST_TILE_W, BURST_TILE_H), Image.Resampling.BICUBIC)
+                x, y = (position % 4) * BURST_TILE_W, (position // 4) * row_h
                 draw.text((x + 4, y + 1), f"F{index} | YT {video.time(index):.3f}s", font=font)
-                sheet.paste(tile, (x, y + 24))
+                sheet.paste(tile, (x, y + BURST_HEADER_H))
             path = prefix.with_name(f"{prefix.stem}_F{group[0]}-{group[-1]}.jpg")
             sheet.save(path, quality=90)
             result.append(FrameSheet(path, group[0], group[-1] + 1))

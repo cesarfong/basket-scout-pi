@@ -48,10 +48,11 @@ def test_tile_answer_lands_on_the_player(tmp_path: Path, direction: str) -> None
     raw = []
     for idx in (1, 6, 11):
         row, col = divmod(idx, pipeline.ZOOM_COLS)
-        found = _find_red(sheet[row * 270:(row + 1) * 270, col * 480:(col + 1) * 480])
+        found = _find_red(sheet[row * pipeline.ZOOM_TILE_H:(row + 1) * pipeline.ZOOM_TILE_H,
+                                col * pipeline.ZOOM_TILE_W:(col + 1) * pipeline.ZOOM_TILE_W])
         assert found is not None
         raw.append({"tile_idx": idx, "player_number": "#10", "x": found[0],
-                    "head_y": found[1] - 20, "feet_y": found[1] + 20})
+                    "head_y": found[1] - 30, "feet_y": found[1] + 30})
 
     keyframes = pipeline.tile_keyframes(raw, grid)
     assert [k[1] for k in keyframes] == ["10"] * 3
@@ -74,8 +75,8 @@ def test_unusable_keyframes_are_dropped_instead_of_failing() -> None:
         {**ok, "x": 481}, {**ok, "x": float("nan")}, {**ok, "feet_y": 50},
         {**ok, "player_number": None}, {k: v for k, v in ok.items() if k != "feet_y"}, "garbage",
     ]
-    # LEFT crop starts at x=0 and squeezes 832 px of the 1280 px frame into 480 px.
-    assert pipeline.tile_keyframes(raw, grid) == [(3.0, "7", 416, 160, 533)]
+    # LEFT crop starts at x=0 and maps 832x720 into 480x416 tiles cleanly.
+    assert pipeline.tile_keyframes(raw, grid) == [(3.0, "7", 416, 104, 346)]
     assert pipeline.tile_keyframes(raw, None) == []
     assert pipeline.tile_keyframes({"tile_idx": 1}, grid) == []
 
