@@ -62,6 +62,10 @@ class PeriodRange(BaseModel):
     label: str = Field(..., description="Short period label, e.g. P2, P4, P5")
     start_sec: int = Field(..., ge=0, description="Start time in seconds")
     end_sec: int = Field(..., gt=0, description="End time in seconds")
+    attack_direction: Literal["AUTO", "LEFT", "RIGHT"] = Field(
+        default="AUTO",
+        description="Basket the tracked team attacks in this period (AUTO, LEFT, or RIGHT)",
+    )
 
 
 class AnalyzeGameRequest(BaseModel):

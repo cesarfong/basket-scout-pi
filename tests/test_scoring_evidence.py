@@ -343,3 +343,30 @@ def test_discarded_teammate_basket_is_listed_and_bad_keyframes_do_not_fail_the_j
     ]
     play, = plays
     assert play.category == "DEFENSA" and len(play.keyframes) == 1
+
+
+def test_pre_scoreboard_tail_is_verified_without_jumping_past_increment(game, tmp_path, monkeypatch):
+    calls = []
+
+    def vision(settings, stage, prompt, images, *, on_attempt=None):
+        if stage == "scan":
+            return {"scoreboard_increments_yt_sec": [110]}
+        if "Locate the action" in prompt:
+            calls.append("locate")
+            # Simulate an early estimate that cuts off the last ~5s before the scoreboard increment at 110s.
+            return dict(include_clip=False, release_yt_sec=103.0, make_yt_sec=103.5)
+        calls.append(("verify", len(images)))
+        if len([c for c in calls if isinstance(c, tuple)]) == 1:
+            return dict(basket_points=0, search_direction="later")
+        # Tail frames (~105.5..110s -> frames 113..147 at 7.5 fps) are now included inside window.
+        return dict(make_frame=130, basket_points=2, release_frame=125,
+                    scorer_number="7", scorer_identity_frame=125)
+
+    monkeypatch.setattr(pipeline, "_vision_generate_json", vision)
+    plays, stats, _, reviewed = _run(game, tmp_path)
+    # Only ONE locate call (no jump into [110, 122] after scoreboard!) and TWO verify calls.
+    assert [c if isinstance(c, str) else c[0] for c in calls] == ["locate", "verify", "verify"]
+    play, = plays
+    assert (play.basket_points, play.scorer_number) == (2, "7")
+    assert stats[0].points == 2
+    assert reviewed[0].make_frame == 130
