@@ -51,65 +51,81 @@ def _play(**kw) -> PlayEvent:
 # --------------------------------------------------------------------- attribution
 
 
-def test_assisted_triple_credits_scorer_and_passer_separately() -> None:
-    roles = pipeline.resolve_attribution(
-        {
-            "player_numbers": ["10", "7"],
-            "basket_points": 3,
-            "scorer_number": "7",
-            "assist_number": "#10",
-        },
-        {"10", "7"},
+def _roles(**evidence):
+    raw = dict(make_frame=10, release_frame=7, scorer_identity_frame=6,
+               pass_frame=2, passer_identity_frame=1, pass_leads_to_made_shot=True)
+    return pipeline.resolve_attribution(
+        {**raw, **evidence}, {"10", "7"}, [pipeline.FrameSheet(Path("burst.jpg"), 0, 12)]
     )
+
+
+def test_assisted_triple_credits_scorer_and_passer_separately() -> None:
+    roles = _roles(basket_points=3, scorer_number="7", assist_number="#10")
     assert roles["scorer_number"] == "7"
     assert roles["assist_number"] == "10"
     assert roles["is_direct_points"] == 3
     assert roles["is_assist"] is True
 
     play = _play(category="ASISTENCIA", **{k: roles[k] for k in roles})
-    stats = {s.number: s for s in pipeline.compute_player_stats(_players(), [play], 2)}
+    stats = {s.number: s for s in pipeline.compute_player_stats(_players(), [play], None)}
     assert (stats["7"].points, stats["7"].assists) == (3, 0)
     assert (stats["10"].points, stats["10"].assists, stats["10"].points_created) == (0, 1, 3)
 
 
 def test_untracked_scorer_gives_only_the_assist() -> None:
-    roles = pipeline.resolve_attribution(
-        {"player_numbers": ["10"], "basket_points": 2, "scorer_number": "23", "assist_number": "10"},
-        {"10", "7"},
-    )
+    roles = _roles(basket_points=2, scorer_number="23", assist_number="10")
     assert roles["is_direct_points"] == 0
     assert roles["is_assist"] is True
     play = _play(**{k: roles[k] for k in roles})
-    stats = {s.number: s for s in pipeline.compute_player_stats(_players(), [play], 1)}
+    stats = {s.number: s for s in pipeline.compute_player_stats(_players(), [play], None)}
     assert (stats["10"].points, stats["10"].assists, stats["10"].points_created) == (0, 1, 2)
 
 
-def test_unclear_scorer_counts_for_nobody() -> None:
-    roles = pipeline.resolve_attribution(
-        {"player_numbers": ["10", "7"], "basket_points": 2, "scorer_number": None, "assist_number": None},
-        {"10", "7"},
+def test_attribution_accepts_exact_frame_labels_and_string_points() -> None:
+    roles = _roles(
+        basket_points="2",
+        make_frame="F10",
+        release_frame="F7",
+        scorer_identity_frame="6",
+        pass_frame="F2",
+        passer_identity_frame="F1",
+        scorer_number="7",
+        assist_number="10",
     )
+    assert roles == {
+        "player_numbers": ["7", "10"],
+        "basket_points": 2,
+        "scorer_number": "7",
+        "assist_number": "10",
+        "is_direct_points": 2,
+        "is_assist": True,
+    }
+
+
+def test_unclear_scorer_counts_for_nobody() -> None:
+    roles = _roles(player_numbers=["10", "7"], basket_points=2)
     assert roles["scorer_number"] is None
     play = _play(**{k: roles[k] for k in roles})
-    stats = pipeline.compute_player_stats(_players(), [play], 1)
+    stats = pipeline.compute_player_stats(_players(), [play], None)
     assert all(s.points == 0 and s.assists == 0 for s in stats)
 
 
-def test_legacy_response_is_attributed_only_when_unambiguous() -> None:
-    tracked = {"10", "7"}
-    single = pipeline.resolve_attribution(
-        {"player_numbers": ["10"], "is_direct_points": 2, "is_assist": False}, tracked
-    )
-    assert (single["scorer_number"], single["is_direct_points"]) == ("10", 2)
+def test_missing_roles_never_fall_back_to_visible_players() -> None:
+    single = _roles(player_numbers=["10"], is_direct_points=2, is_assist=False)
+    assert (single["scorer_number"], single["is_direct_points"]) == (None, 0)
 
     # The old bug: two tracked players in an assist play both got points and the assist.
-    ambiguous = pipeline.resolve_attribution(
-        {"player_numbers": ["10", "7"], "is_direct_points": 2, "is_assist": True}, tracked
-    )
+    ambiguous = _roles(player_numbers=["10", "7"], is_direct_points=2, is_assist=True)
     assert ambiguous["scorer_number"] is None
     assert ambiguous["assist_number"] is None
     assert ambiguous["is_direct_points"] == 0
     assert ambiguous["is_assist"] is False
+
+
+@pytest.mark.parametrize("make", [None, 42, False])
+def test_assist_requires_a_made_basket_in_the_submitted_frames(make):
+    roles = _roles(basket_points=2, assist_number="10", make_frame=make)
+    assert (roles["assist_number"], roles["is_assist"], roles["basket_points"]) == (None, False, 0)
 
 
 def test_rebounds_and_defense_still_count_for_every_tracked_player() -> None:
@@ -117,7 +133,7 @@ def test_rebounds_and_defense_still_count_for_every_tracked_player() -> None:
         _play(category="REBOTE", player_numbers=["10"]),
         _play(play_id="P1_02", category="DEFENSA", player_numbers=["10", "7"]),
     ]
-    stats = {s.number: s for s in pipeline.compute_player_stats(_players(), plays, 1)}
+    stats = {s.number: s for s in pipeline.compute_player_stats(_players(), plays, None)}
     assert (stats["10"].rebounds, stats["10"].steals_blocks) == (1, 1)
     assert (stats["7"].rebounds, stats["7"].steals_blocks) == (0, 1)
 
@@ -129,8 +145,13 @@ def test_retired_model_404_tells_user_which_setting_to_update(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     request = httpx.Request("POST", "https://example.test")
-    response = httpx.Response(404, text="models/old-model is no longer available", request=request)
-    monkeypatch.setattr(pipeline.httpx, "post", lambda *a, **kw: response)
+    response = httpx.Response(
+        404, json={"error": {"message": "models/old-model is no longer available"}}, request=request,
+    )
+    async def post(*args, **kwargs):
+        return response
+
+    monkeypatch.setattr(pipeline, "_post_vision", post)
 
     with pytest.raises(RuntimeError) as err:
         pipeline._gemini_generate_json("key", "old-model", "prompt", [])
@@ -164,6 +185,21 @@ def test_segment_download_follows_cdn_redirects(
 
     assert offset == 0.0
     assert out_ts.read_bytes() == b"segment-bytes"
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "expected_offset", "expected_data"),
+    [(5, 10, 5.0, b"B"), (7, 11, 5.0, b"BC")],
+)
+def test_period_download_uses_only_overlapping_segments(
+    start: int, end: int, expected_offset: float, expected_data: bytes,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    segments = [(5.0, key) for key in ("A", "B", "C")]
+    monkeypatch.setattr(pipeline, "_cdn_get", lambda key: httpx.Response(200, content=key.encode()))
+    out = tmp_path / "period.ts"
+    assert pipeline._download_segments(segments, start, end, out) == expected_offset
+    assert out.read_bytes() == expected_data
 
 
 def test_hls_video_prefers_full_hd_and_falls_back_to_real_720p() -> None:
@@ -237,9 +273,8 @@ def test_scan_covers_every_storyboard_sheet_and_keeps_direction_per_batch(
     # 5 sheets with SCAN_SHEETS_PER_CALL=2 -> batches of [2, 2, 1]
     sheets = [tmp_path / f"P1_sheet_{i:02d}.jpg" for i in range(1, 6)]
     scan_calls: list[list[Path]] = []
-    audited: list[tuple[int, str]] = []
 
-    def fake_gemini(api_key: str, model: str, prompt: str, images: list[Path]) -> dict:
+    def fake_gemini(api_key: str, model: str, prompt: str, images: list[Path], on_attempt=None) -> dict:
         if model == "scan-model":
             scan_calls.append(images)
             batch = len(scan_calls)
@@ -248,56 +283,117 @@ def test_scan_covers_every_storyboard_sheet_and_keeps_direction_per_batch(
             return {
                 "attack_direction": direction,
                 "scoreboard_increments_yt_sec": [batch * 300],
-                "notable_hustle_yt_sec": [],
+                "notable_hustle_yt_sec": [600, 610] if batch == 2 else [],
             }
-        return {"include_clip": False}
-
-    def fake_zoom(video, yt_offset, yt_sec, direction, out_path) -> None:
-        audited.append((yt_sec, direction))
+        pytest.fail("Only the scan provider should be used here")
 
     monkeypatch.setattr(pipeline, "_gemini_generate_json", fake_gemini)
-    monkeypatch.setattr(pipeline, "build_zoom_grid", fake_zoom)
-
     req = AnalyzeGameRequest(source="game.mp4", players=_players())
-    plays, stats, notes = pipeline._audit_with_gemini(
-        _settings(tmp_path),
-        req,
-        [{"label": "P1", "path": tmp_path / "P1.mp4", "yt_offset": 0.0}],
-        {"P1": sheets},
-        tmp_path,
-        lambda *a: None,
+    candidates, notes = pipeline._scan_period_batches(
+        _settings(tmp_path), req, "P1", 0.0, sheets, 1, 1, lambda *a: None,
     )
 
     assert [len(c) for c in scan_calls] == [2, 2, 1]
     assert [p for c in scan_calls for p in c] == sheets
-    assert sorted(audited) == [(300, "RIGHT"), (600, "RIGHT"), (900, "LEFT")]
+    assert {sec: (c.direction, c.score_increment, c.hustle) for sec, c in candidates.items()} == {
+        300: ("RIGHT", True, False), 600: ("RIGHT", True, True),
+        610: ("RIGHT", False, True), 900: ("LEFT", True, False),
+    }
     assert len(notes) == 3 and notes[-1].endswith("aro LEFT")
-    assert plays == [] and len(stats) == 2
+
+
+@pytest.fixture
+def audit_media_stub(monkeypatch):
+    monkeypatch.setattr(pipeline.FramePeriod, "open", lambda path, offset, requested:
+                        pipeline.FramePeriod(path, offset, 10, offset, offset + 1200, 12000))
+    monkeypatch.setattr(pipeline, "build_bursts", lambda *args: [])
+    monkeypatch.setattr(pipeline, "_verify_bursts", lambda *args: {"basket_points": 0})
+
+
+def test_resume_audit_keeps_finished_batches_and_candidates(tmp_path, monkeypatch, audit_media_stub):
+    sheets = [tmp_path / f"{i}.jpg" for i in range(3)]
+    scans, moments = [], []
+
+    def scan(settings, stage, prompt, batch, *, on_attempt=None):
+        assert stage == "scan"
+        scans.append(batch)
+        if len(scans) == 2:
+            raise RuntimeError("scan interrupted")
+        return {"notable_hustle_yt_sec": [10 if batch[0] == sheets[0] else 130]}
+
+    finished = Event()
+    def candidate(settings, video, label, sec, *args):
+        moments.append(sec)
+        if sec == 10:
+            finished.set()
+        elif moments.count(130) == 1:
+            assert finished.wait(5)
+            raise RuntimeError("audit interrupted")
+        return pipeline._Audited(dict(yt_sec=sec, yt_timestamp=str(sec), keyframes=[],
+                                      basket_points=0, scorer_number=None, assist_number=None),
+                                 False, None, None)
+
+    monkeypatch.setattr(pipeline, "_vision_generate_json", scan)
+    monkeypatch.setattr(pipeline, "_audit_candidate", candidate)
+    args = (_settings(tmp_path), AnalyzeGameRequest(source="game.mp4"),
+            [{"label": "P1", "path": tmp_path / "game.mp4", "yt_offset": 0}],
+            {"P1": sheets}, tmp_path, lambda *args: None)
+    with pytest.raises(RuntimeError, match="scan interrupted"):
+        pipeline._audit_with_gemini(*args)
+    with pytest.raises(RuntimeError, match="audit interrupted"):
+        pipeline._audit_with_gemini(*args)
+    _, _, _, reviewed = pipeline._audit_with_gemini(*args)
+    assert scans == [sheets[:2], sheets[2:], sheets[2:]]
+    assert sorted(moments) == [10, 130, 130]
+    assert [r.yt_sec for r in reviewed] == [10, 130]
+
+
+def test_resume_retries_invalid_included_event(tmp_path, monkeypatch, audit_media_stub):
+    from pydantic import ValidationError
+
+    replies = iter([None, "Buen rebote"])
+    def vision(settings, stage, prompt, images, *, on_attempt=None):
+        if stage == "scan":
+            return {"notable_hustle_yt_sec": [10]}
+        return {"include_clip": True, "category": "REBOTE", "title": next(replies)}
+
+    monkeypatch.setattr(pipeline, "build_zoom_grid", lambda *args: None)
+    monkeypatch.setattr(pipeline, "_vision_generate_json", vision)
+    args = (_settings(tmp_path), AnalyzeGameRequest(source="game.mp4"),
+            [{"label": "P1", "path": tmp_path / "game.mp4", "yt_offset": 0}],
+            {"P1": [tmp_path / "sheet.jpg"]}, tmp_path, lambda *args: None)
+    with pytest.raises(ValidationError, match="title"):
+        pipeline._audit_with_gemini(*args)
+    plays, *_ = pipeline._audit_with_gemini(*args)
+    assert [p.title for p in plays] == ["Buen rebote"]
 
 
 def test_scan_and_audit_progress_stays_monotonic_across_periods(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audit_media_stub,
 ) -> None:
     periods = [{"label": p, "path": tmp_path / f"{p}.mp4", "yt_offset": 0} for p in ("P1", "P2")]
     sheets = {p["label"]: [tmp_path / f"sheet_{i}.jpg" for i in range(3)] for p in periods}
     monkeypatch.setattr(pipeline, "build_zoom_grid", lambda *args: None)
-    monkeypatch.setattr(
-        pipeline, "_vision_generate_json",
-        lambda settings, stage, prompt, images: {"scoreboard_increments_yt_sec": [5, 15]}
-        if stage == "scan" else {},
-    )
+    def vision(settings, stage, prompt, images, *, on_attempt=None):
+        if stage == "scan":
+            on_attempt("Gemini API (scan-model)", 1)
+            return {"scoreboard_increments_yt_sec": [5, 15]}
+        return {"include_clip": False}
+
+    monkeypatch.setattr(pipeline, "_vision_generate_json", vision)
     progress = []
     pipeline._audit_with_gemini(
         _settings(tmp_path), AnalyzeGameRequest(source="game.mp4", players=_players()),
         periods, sheets, tmp_path, lambda stage, pct, msg: progress.append(pct),
     )
-    assert len(progress) == 8  # two scans and two audits per period
+    assert len(progress) == 10  # two scans, audit start and two audited candidates per period
     assert progress == sorted(progress)
     assert (progress[0], progress[-1]) == (45, 71)
 
 
+@pytest.mark.parametrize("old_policy", ["quality", "interval"])
 def test_youtube_cache_persists_and_restores_actual_offset(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, old_policy: str
 ) -> None:
     import json
     import sys
@@ -318,14 +414,19 @@ def test_youtube_cache_persists_and_restores_actual_offset(
     )
     job1 = tmp_path / "jobs" / "job1"
     out_full = pipeline.prepare_period_videos(req_full, job1, _settings(tmp_path), lambda *a: None)
-    assert out_full == [{"label": "P1", "path": cached_p1, "yt_offset": 96.5}]
+    pinned = job1 / "downloads" / "P1_100_200.mp4"
+    assert out_full == [{"label": "P1", "path": pinned, "yt_offset": 96.5}]
+    assert pinned.read_bytes() == cached_p1.read_bytes()
 
-    # P2 has the previous 720p-only policy, despite already using original audio.
+    # P2 either used a different video policy or included adjacent segments.
     cached_p2 = cache_dir / "300_400.mp4"
     cached_p2.write_bytes(b"0" * 1_000_001)
-    cached_p2.with_suffix(".json").write_text(
-        json.dumps({"yt_offset": 300, "audio_policy": pipeline._AUDIO_POLICY}), encoding="utf-8"
-    )
+    meta = {"yt_offset": 300, "audio_policy": pipeline._AUDIO_POLICY}
+    if old_policy == "quality":
+        meta["interval_policy"] = pipeline._INTERVAL_POLICY
+    else:
+        meta["video_policy"] = pipeline._VIDEO_POLICY
+    cached_p2.with_suffix(".json").write_text(json.dumps(meta), encoding="utf-8")
 
     class FakeYDL:
         def __init__(self, opts):
@@ -363,8 +464,8 @@ def test_youtube_cache_persists_and_restores_actual_offset(
     job2 = tmp_path / "jobs" / "job2"
     out_partial = pipeline.prepare_period_videos(req_partial, job2, _settings(tmp_path), lambda *a: None)
     assert out_partial == [
-        {"label": "P1", "path": cached_p1, "yt_offset": 96.5},
-        {"label": "P2", "path": cached_p2, "yt_offset": 294.25},
+        {"label": "P1", "path": job2 / "downloads" / "P1_100_200.mp4", "yt_offset": 96.5},
+        {"label": "P2", "path": job2 / "downloads" / "P2_300_400.mp4", "yt_offset": 294.25},
     ]
     assert pipeline._read_cached_offset(cached_p2) == 294.25
     assert json.loads(cached_p2.with_suffix(".json").read_text())["height"] == 1080
@@ -372,16 +473,16 @@ def test_youtube_cache_persists_and_restores_actual_offset(
 
 
 def test_exported_clips_cover_audit_window_and_three_seconds_after_play(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audit_media_stub,
 ) -> None:
-    def fake_vision(settings, stage, prompt, images):
+    def fake_vision(settings, stage, prompt, images, *, on_attempt=None):
         if stage == "scan":
             return {"scoreboard_increments_yt_sec": [105, 160]}
         return {"include_clip": True}
 
     monkeypatch.setattr(pipeline, "_vision_generate_json", fake_vision)
     monkeypatch.setattr(pipeline, "build_zoom_grid", lambda *args: None)
-    plays, _, _ = pipeline._audit_with_gemini(
+    plays, _, _, _ = pipeline._audit_with_gemini(
         _settings(tmp_path), AnalyzeGameRequest(source="game.mp4", players=_players()),
         [{"label": "P1", "path": tmp_path / "game.mp4", "yt_offset": 100.0}],
         {"P1": [tmp_path / "sheet.jpg"]}, tmp_path, lambda *args: None,
@@ -390,26 +491,26 @@ def test_exported_clips_cover_audit_window_and_three_seconds_after_play(
 
 
 def test_close_candidates_are_audited_while_later_grids_are_prepared(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audit_media_stub,
 ) -> None:
     first_reported = Event()
 
-    def fake_zoom(video, offset, sec, direction, path):
-        if sec != 100:
+    def fake_zoom(video, window, direction, path):
+        if not path.stem.startswith("P1_100"):
             assert first_reported.wait(5)
 
-    def fake_vision(settings, stage, prompt, images):
+    def fake_vision(settings, stage, prompt, images, *, on_attempt=None):
         if stage == "scan":
             return {"scoreboard_increments_yt_sec": [112, 100], "notable_hustle_yt_sec": [106]}
         return {"include_clip": True}
 
     def progress(stage, pct, message):
-        if message.startswith("Auditando jugada 1/3"):
+        if message.startswith("Jugada revisada 1/3"):
             first_reported.set()
 
     monkeypatch.setattr(pipeline, "_vision_generate_json", fake_vision)
     monkeypatch.setattr(pipeline, "build_zoom_grid", fake_zoom)
-    plays, _, _ = pipeline._audit_with_gemini(
+    plays, _, _, _ = pipeline._audit_with_gemini(
         _settings(tmp_path), AnalyzeGameRequest(source="game.mp4", players=_players()),
         [{"label": "P1", "path": tmp_path / "game.mp4", "yt_offset": 0}],
         {"P1": [tmp_path / "sheet.jpg"]}, tmp_path, progress,
@@ -419,7 +520,7 @@ def test_close_candidates_are_audited_while_later_grids_are_prepared(
 
 @pytest.mark.parametrize("failure", ["worker", "progress"])
 def test_audit_failure_cancels_waiting_candidates(
-    failure: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    failure: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audit_media_stub,
 ) -> None:
     cancelled = Event()
     started = []
@@ -430,7 +531,8 @@ def test_audit_failure_cancels_waiting_candidates(
             future.add_done_callback(lambda f: cancelled.set() if f.cancelled() else None)
             return future
 
-    def fake_zoom(video, offset, sec, direction, path):
+    def fake_zoom(video, window, direction, path):
+        sec = int(path.stem.split("_")[1])
         started.append(sec)
         if sec:
             assert cancelled.wait(5)
@@ -438,15 +540,15 @@ def test_audit_failure_cancels_waiting_candidates(
             raise RuntimeError("worker")
 
     def progress(stage, pct, message):
-        if message.startswith("Auditando") and failure == "progress":
+        if message.startswith("Jugada revisada") and failure == "progress":
             raise RuntimeError("progress")
 
     monkeypatch.setattr(pipeline, "ThreadPoolExecutor", ObservedPool)
     monkeypatch.setattr(pipeline, "build_zoom_grid", fake_zoom)
     monkeypatch.setattr(
         pipeline, "_vision_generate_json",
-        lambda settings, stage, prompt, images: {"scoreboard_increments_yt_sec": list(range(10))}
-        if stage == "scan" else {},
+        lambda settings, stage, prompt, images, **kwargs: {"scoreboard_increments_yt_sec": list(range(10))}
+        if stage == "scan" else {"include_clip": False},
     )
     with pytest.raises(RuntimeError, match=failure):
         pipeline._audit_with_gemini(
@@ -529,5 +631,8 @@ def test_refresh_cache_deletes_cached_period_and_redownloads(
         refresh_cache=True,
     )
     out = pipeline.prepare_period_videos(req, tmp_path / "jobs" / "job2", _settings(tmp_path), lambda *a: None)
-    assert out == [{"label": "P1", "path": cached_p1, "yt_offset": 99.0}]
+    assert out == [{"label": "P1", "path": tmp_path / "jobs/job2/downloads/P1_100_200.mp4", "yt_offset": 99.0}]
     assert cached_p1.read_bytes() == b"new-mp4-bytes"
+    cached_p1.unlink()
+    assert pipeline.prepare_period_videos(req, tmp_path / "jobs/job2", _settings(tmp_path), lambda *a: None) == out
+    assert not cached_p1.exists() and out[0]["path"].read_bytes() == b"new-mp4-bytes"

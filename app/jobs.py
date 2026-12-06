@@ -13,9 +13,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from app.config import Settings
-from app.models import AnalyzeGameRequest, GameSummary, JobStage, JobState
+from app.models import AnalyzeGameRequest, GameSummary, JobActivity, JobStage, JobState
 from app.pipeline import JobSourceError as JobSourceError
-from app.pipeline import cancellation_scope, run_full_pipeline, validate_request_source
+from app.pipeline import VisionRequestError, cancellation_scope, run_full_pipeline, validate_request_source
 
 ACTIVE_STAGES = {
     JobStage.QUEUED,
@@ -25,6 +25,7 @@ ACTIVE_STAGES = {
     JobStage.RENDERING,
 }
 CANCEL_MESSAGE = "Análisis cancelado por el usuario."
+JOB_ACTIVITY_LIMIT = 100
 _JOB_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
 
 
@@ -38,6 +39,10 @@ class JobBusyError(Exception):
 
 class JobCapacityError(Exception):
     """One analysis is running and both waiting slots are occupied."""
+
+
+class JobResumeError(Exception):
+    """The job is not eligible for checkpoint reuse."""
 
 
 class JobManager:
@@ -77,6 +82,13 @@ class JobManager:
                 return None
             return JobState.model_validate_json(path.read_text(encoding="utf-8"))
 
+    def _save_activity(self, state: JobState, *, detail: str | None = None) -> None:
+        state.activity.append(JobActivity(
+            timestamp=datetime.now(timezone.utc), message=state.message if detail is None else detail,
+        ))
+        state.activity = state.activity[-JOB_ACTIVITY_LIMIT:]
+        self.save_job(state)
+
     def list_jobs(self) -> list[JobState]:
         """Return all jobs sorted newest-first."""
         jobs: list[JobState] = []
@@ -89,6 +101,10 @@ class JobManager:
         jobs.sort(key=lambda j: j.created_at, reverse=True)
         return jobs
 
+    def queue_positions(self) -> dict[str, int]:
+        with self._lock:
+            return {job_id: pos for pos, (job_id, _) in enumerate(self._pending, start=1)}
+
     def submit(self, request: AnalyzeGameRequest) -> JobState:
         """Queue a new analysis job and start processing in the background."""
         job_id = uuid.uuid4().hex[:10]
@@ -97,25 +113,53 @@ class JobManager:
             title=request.title,
             source=request.source,
             request=request,
+            supports_resume=True,
         )
         validate_request_source(request, self.settings)
         with self._lock:
-            if len(self._pending) + int(self._active is not None) >= 3:
-                raise JobCapacityError("Ya hay un análisis en curso y dos en espera.")
             job_dir = self.jobs_root / job_id
             job_dir.mkdir()
             try:
-                self.save_job(state)
-                self._pending.append((job_id, request.model_copy(deep=True)))
-                if not self._scheduled:
-                    self._executor.submit(self._drain)
-                    self._scheduled = True
+                self._enqueue(state)
             except Exception:
-                if self._pending and self._pending[-1][0] == job_id:
-                    self._pending.pop()
                 shutil.rmtree(job_dir)
                 raise
         return state
+
+    def _enqueue(self, state: JobState) -> None:
+        # Called under _lock: the drain cannot see the queue until status is persisted.
+        if len(self._pending) + int(self._active is not None) >= 3:
+            raise JobCapacityError("Ya hay un análisis en curso y dos en espera.")
+        if not self._scheduled:
+            self._executor.submit(self._drain)
+            self._scheduled = True
+        self._save_activity(state)
+        self._pending.append((state.job_id, state.request.model_copy(deep=True)))
+
+    def resume(self, job_id: str) -> JobState | None:
+        with self._lock:
+            state = self.get_job(job_id)
+            if state is None:
+                return None
+            if not state.supports_resume:
+                raise JobResumeError("Este análisis no tiene puntos de guardado. Inicia uno desde cero.")
+            if state.stage not in {JobStage.FAILED, JobStage.CANCELLED} or job_id == self._active:
+                raise JobResumeError("Solo puedes reanudar un análisis detenido.")
+            state.stage = JobStage.QUEUED
+            state.message = "En cola para continuar desde el último punto guardado."
+            state.error = None
+            self._enqueue(state)
+            return state
+
+    def rename(self, job_id: str, title: str) -> JobState | None:
+        with self._lock:
+            state = self.get_job(job_id)
+            if state:
+                state.title = state.request.title = title
+                if state.summary:
+                    state.summary.title = title
+                self.save_job(state)
+            return state
 
     def _drain(self) -> None:
         while True:
@@ -138,7 +182,7 @@ class JobManager:
                 return state
             state.stage = JobStage.CANCELLED
             state.error = state.message = CANCEL_MESSAGE
-            self.save_job(state)
+            self._save_activity(state)
             if job_id == self._active:
                 self._stop.set()
             else:
@@ -169,7 +213,7 @@ class JobManager:
                     current.stage = stage
                     current.progress_pct = pct
                     current.message = message
-                    self.save_job(current)
+                    self._save_activity(current)
 
         with self._lock:
             self._active = job_id
@@ -184,8 +228,9 @@ class JobManager:
                     current.stage = JobStage.COMPLETED
                     current.progress_pct = 100
                     current.message = "Análisis completado y clips listos."
+                    summary.title = current.title
                     current.summary = summary
-                    self.save_job(current)
+                    self._save_activity(current)
         except JobCancelled:
             pass  # cancel() already persisted the terminal state.
         except Exception as exc:
@@ -195,7 +240,9 @@ class JobManager:
                     current.stage = JobStage.FAILED
                     current.error = str(exc)
                     current.message = f"Error: {exc}"
-                    self.save_job(current)
+                    detail = (exc.diagnostic if isinstance(exc, VisionRequestError)
+                              else f"El análisis se detuvo ({type(exc).__name__}).")
+                    self._save_activity(current, detail=detail)
         finally:
             with self._lock:
                 self._active = None

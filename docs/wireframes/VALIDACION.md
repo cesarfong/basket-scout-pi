@@ -54,12 +54,12 @@ Revisión de cada elemento de los [wireframes](README.md) contra lo que hoy prod
 | KPI Asistencias | ⚠️ | `assists` (problema 1) |
 | KPI Puntos creados | ⚠️ | `points_created` (problema 2) |
 | KPI Rebotes, Robos y tapones | ✅ | `rebounds`, `steals_blocks` (se cuentan por categoría de jugada) |
-| KPI Distancia estimada | ⚠️ | `estimated_distance_m` es una constante, no una medición (problema 3) |
+| KPI Distancia estimada | 🟡 | `minutes_played` × 112–118 m/min; solo con períodos (problema 3, resuelto) |
 | Reproductor del clip anotado, “Descargar clip”, “YouTube 12:34” | ✅ | `clip_filename`, `yt_sec`, `yt_timestamp` |
 | Lista de jugadas: categoría, período, tiempo, título, consejo, dorsales | ✅ | `PlayEvent` |
 | Filtro por tipo de jugada | 🟡 | `PlayEvent.category` |
 | “Pase de #10 para la bandeja de #7” (quién asistió y quién anotó) | ❌ | `player_numbers` no distingue roles (problema 1) |
-| Fortalezas / A mejorar por jugador | ❌ | Los campos `strengths` e `improvements` existen en `PlayerSummaryStats`, pero ningún paso los llena: siempre están vacíos |
+| Resumen, Fortalezas / A mejorar por jugador | ✅ | `summary`, `strengths` e `improvements` de `PlayerSummaryStats`, redactados desde las jugadas verificadas |
 | Notas de auditoría: dirección de ataque | ✅ | `scoring_audit_notes` (“P2: equipo ataca aro RIGHT”) |
 | Notas de auditoría: jugadas descartadas y motivo | ❌ | No se registran |
 
@@ -79,6 +79,9 @@ Estos problemas afectan los números que muestra el dashboard, no solo la interf
    fijo por período, no una medición. Mostrarlo choca con el principio anti-alucinación del
    [SPEC](../../SPEC.md).
    **Propuesta:** ocultarlo hasta que se calcule de verdad (por ejemplo, desde los keyframes).
+   **Estado:** resuelto. La distancia se calcula con los minutos reales de los períodos pedidos
+   (`minutes_played`) a 112–118 m/min y se muestra como rango estimado. Sin períodos no se
+   calcula ni se muestra. Sigue siendo una estimación por ritmo, no una medición del recorrido.
 4. **Cobertura de la fase 3** (`stage1` recibe `sheets[:6]`): solo se envían las primeras 6
    hojas de storyboard (6 × 20 frames × 3 s = **6 minutos por período**).
    - Un período de 8:17 (ej. 609–1106 s) pierde sus últimos 2 minutos.
@@ -99,13 +102,14 @@ Estos problemas afectan los números que muestra el dashboard, no solo la interf
    - agregar a `JobState` una lista `events` con `{at, stage, text}` para el registro y la duración de cada etapa.
 4. Motivo del descarte: agregar `reason` a la respuesta de la fase 2 y guardarlo en
    `scoring_audit_notes`.
-5. `strengths` / `improvements`: una llamada final al modelo de auditoría, solo con texto, a
-   partir de las jugadas ya verificadas.
-6. Distancia: quitarla del modelo o calcularla de verdad (problema 3).
+5. ~~`strengths` / `improvements`: una llamada final al modelo de auditoría, solo con texto, a
+   partir de las jugadas ya verificadas.~~ Hecho, con un resumen por jugador (`summary`).
+6. ~~Distancia: quitarla del modelo o calcularla de verdad (problema 3).~~ Hecho con minutos de período.
 7. Opcional: endpoint de metadatos del video (título y duración) para la vista previa.
 
 ## Qué implementa hoy `app/templates.py`
 
-La plantilla nueva implementa todo lo marcado ✅ y 🟡. Los elementos ❌ y la distancia
-estimada **no se muestran**, para no presentar datos inventados. Las secciones *Fortalezas /
-A mejorar* aparecen solas cuando el backend empiece a llenar esos campos.
+La plantilla nueva implementa todo lo marcado ✅ y 🟡. Los elementos ❌ **no se muestran**, para
+no presentar datos inventados. La distancia estimada aparece solo cuando hay períodos, como
+rango y con su base (minutos × m/min) a la vista. El panel de cada jugador muestra su resumen
+y las secciones *Fortalezas / A mejorar* cuando el modelo pudo redactarlos con evidencia.

@@ -93,9 +93,13 @@ class PlayerKeyframe(BaseModel):
 
     t_sec: float = Field(..., ge=0.0, description="Seconds relative to clip start")
     player_number: str = Field(..., description="Jersey number of the tracked player")
-    x_px: int = Field(..., description="Horizontal pixel center (1280x720 space)")
-    head_y: int = Field(..., description="Pixel Y above player head")
-    feet_y: int = Field(..., description="Pixel Y at player sneakers")
+    x_px: int = Field(
+        ...,
+        description="Horizontal pixel center in a 1280x720 reference frame of the full video; "
+        "scaled to the rendered clip size when drawing",
+    )
+    head_y: int = Field(..., description="Pixel Y above player head (1280x720 reference frame)")
+    feet_y: int = Field(..., description="Pixel Y at player sneakers (1280x720 reference frame)")
 
 
 class PlayEvent(BaseModel):
@@ -105,7 +109,7 @@ class PlayEvent(BaseModel):
     period: str
     yt_sec: int
     yt_timestamp: str
-    category: Literal["DOBLE", "TRIPLE", "ASISTENCIA", "REBOTE", "DEFENSA", "MEJORAR"]
+    category: Literal["TIRO_LIBRE", "DOBLE", "TRIPLE", "ASISTENCIA", "REBOTE", "DEFENSA", "MEJORAR"]
     player_numbers: list[str]
     title: str
     coach_tip: str
@@ -128,6 +132,28 @@ class PlayEvent(BaseModel):
     keyframes: list[PlayerKeyframe] = Field(default_factory=list)
 
 
+class CandidateAudit(BaseModel):
+    """One reviewed moment (scan candidates resolving to the same basket count once).
+
+    Kept whether or not it became a clip, so discarded baskets (e.g. a teammate's) stay visible.
+    """
+
+    period: str
+    yt_sec: int
+    yt_timestamp: str
+    scan_secs: list[int] = Field(default_factory=list, description="Scan seconds merged into this row")
+    origin: Literal["MARCADOR", "JUGADA"] = Field(
+        ..., description="MARCADOR: the team's score went up; JUGADA: a notable tracked-player moment"
+    )
+    verified: bool = Field(default=False, description="Frame-by-frame scoring verification ran")
+    basket_points: int = Field(default=0, ge=0, le=3, description="Verified basket value, 0 if none")
+    scorer_number: str | None = None
+    assist_number: str | None = None
+    make_frame: int | None = Field(default=None, description="Source frame where the ball goes in")
+    included: bool = Field(default=False, description="Whether the moment became a clip")
+    play_id: str | None = Field(default=None, description="play_id of the clip, when included")
+
+
 class PlayerSummaryStats(BaseModel):
     """Aggregated stats for one tracked player."""
 
@@ -138,7 +164,19 @@ class PlayerSummaryStats(BaseModel):
     points_created: int = 0
     rebounds: int = 0
     steals_blocks: int = 0
-    estimated_distance_m: int = 0
+    minutes_played: float | None = Field(
+        default=None,
+        description="Minutes of the analyzed periods (real video span, stoppages included); "
+        "None when no periods were given, since minutes played are then unknown",
+    )
+    estimated_distance_m: int = Field(
+        default=0, description="minutes_played x 115 m/min; 0 when minutes_played is unknown"
+    )
+    estimated_distance_low_m: int = Field(default=0, description="minutes_played x 112 m/min")
+    estimated_distance_high_m: int = Field(default=0, description="minutes_played x 118 m/min")
+    summary: str = Field(
+        default="", description="Short Spanish description of the player's analyzed periods"
+    )
     strengths: list[str] = Field(default_factory=list)
     improvements: list[str] = Field(default_factory=list)
 
@@ -154,7 +192,17 @@ class GameSummary(BaseModel):
     player_stats: list[PlayerSummaryStats] = Field(default_factory=list)
     plays: list[PlayEvent] = Field(default_factory=list)
     scoring_audit_notes: list[str] = Field(default_factory=list)
+    candidate_audit: list[CandidateAudit] = Field(
+        default_factory=list,
+        description="Every reviewed basket or moment, kept or discarded",
+    )
     master_video_filename: str | None = None
+    preview_filename: str | None = None
+
+
+class JobActivity(BaseModel):
+    timestamp: datetime
+    message: str
 
 
 class JobState(BaseModel):
@@ -166,8 +214,10 @@ class JobState(BaseModel):
     stage: JobStage = JobStage.QUEUED
     progress_pct: int = 0
     message: str = "En cola para iniciar análisis..."
+    activity: list[JobActivity] = Field(default_factory=list)
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     error: str | None = None
+    supports_resume: bool = False  # Jobs created before checkpointing can only start fresh.
     request: AnalyzeGameRequest
     summary: GameSummary | None = None

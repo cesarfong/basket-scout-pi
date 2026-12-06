@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import replace
+from datetime import datetime, timezone
 from unittest.mock import Mock
 
 import pytest
@@ -11,7 +12,7 @@ from fastapi.testclient import TestClient
 from app import web
 from app.auth import Credentials
 from app.config import Settings
-from app.models import AnalyzeGameRequest, GameSummary, JobStage, JobState
+from app.models import AnalyzeGameRequest, GameSummary, JobActivity, JobStage, JobState
 
 
 ORIGIN = "https://web.test:8443"
@@ -22,7 +23,8 @@ PREFIX = "/scout"
 def site(tmp_path):
     registry = Credentials.create(tmp_path / "auth.sqlite3")
     cfg = Settings("", "", "", "127.0.0.1", 8080, "https://machine.test/api-prefix",
-                   tmp_path, "ffmpeg", registry.path, ORIGIN + PREFIX)
+                   tmp_path, "ffmpeg", registry.path, ORIGIN + PREFIX,
+                   kimi_api_key="custom-vision-credential")
     manager = Mock(settings=cfg)
     manager.list_jobs.return_value = []
     app = FastAPI()
@@ -133,6 +135,29 @@ def test_browser_actions_require_origin_token_and_scope(site, monkeypatch):
         assert helper.call_args.args[0] is manager
 
 
+def test_browser_resume_and_title_have_separate_permissions(site):
+    client, auth, manager = site
+    req = AnalyzeGameRequest(source="https://youtu.be/abcdef01234")
+    job = JobState(job_id="demo", title=req.title, source=req.source, request=req,
+                   stage=JobStage.FAILED, supports_resume=True)
+    manager.get_job.return_value = manager.rename.return_value = manager.resume.return_value = job
+    assert _login(client, auth.issue("coach", "web", {"read", "analyze"})).status_code == 303
+    headers = {"Origin": ORIGIN, "X-CSRF-Token": _csrf(client)}
+    url = PREFIX + "/web/games/demo"
+    page = client.get(PREFIX + "/games/demo").text
+    assert 'data-resume="demo"' in page and "Empezar desde cero" in page
+    assert client.post(url + "/resume", headers={"Origin": ORIGIN}).status_code == 403
+    assert client.post(url + "/resume", headers=headers).json()["job_id"] == "demo"
+    assert client.patch(url + "/title", headers=headers, json={"title": "Final"}).status_code == 403
+    assert _login(client, auth.issue("editor", "web", {"read", "manage"})).status_code == 303
+    headers["X-CSRF-Token"] = _csrf(client)
+    assert client.post(url + "/resume", headers=headers).status_code == 403
+    assert client.patch(url + "/title", headers=headers, json={"title": " "}).status_code == 422
+    assert client.patch(url + "/title", headers=headers, json={"title": " Final "}).status_code == 200
+    manager.rename.assert_called_once_with("demo", "Final")
+    manager.resume.assert_called_once_with("demo")
+
+
 def test_login_attempt_window_and_session_expiry(site, monkeypatch):
     client, auth, _ = site
     now = [1000.0]
@@ -171,6 +196,45 @@ def test_media_range_rotation_and_revocation(site):
     assert client.get("/").status_code == 303
 
 
+def test_preview_dashboard_and_protected_media(site):
+    from PIL import Image
+
+    client, auth, manager = site
+    filename = "preview_clips_annotated.jpg"
+    folder = manager.settings.data_dir / "jobs" / "demo" / "clips_annotated"
+    folder.mkdir(parents=True)
+    Image.new("RGB", (4, 4), "green").save(folder / filename)
+    for other in ("other.jpg", "preview_clips_annotated.jpeg", "preview_clips_annotated.png"):
+        (folder / other).write_bytes(b"not published")
+    req = AnalyzeGameRequest(source="https://youtu.be/abcdef01234")
+    job = JobState(job_id="demo", title=req.title, source=req.source, request=req, stage=JobStage.COMPLETED,
+                   summary=GameSummary(game_id="demo", title=req.title, source=req.source))
+    manager.get_job.return_value = job
+    url = f"{PREFIX}/media/demo/{filename}"
+    for method in ("GET", "HEAD"):
+        assert client.request(method, url).status_code == 401
+    assert _login(client, auth.issue("viewer", "web", {"read"})).status_code == 303
+    assert f'src="{url}"' not in client.get(PREFIX + "/games/demo").text  # old job
+    job.summary.preview_filename = filename
+    assert f'src="{url}"' in client.get(PREFIX + "/games/demo").text
+    jpeg = (folder / filename).read_bytes()
+    for method in ("GET", "HEAD"):
+        response = client.request(method, url)
+        assert response.status_code == 200 and response.headers["content-type"] == "image/jpeg"
+        assert response.headers["content-length"] == str(len(jpeg))
+        assert response.content == (jpeg if method == "GET" else b"")
+    for other in ("other.jpg", "preview_clips_annotated.jpeg", "preview_clips_annotated.png",
+                  filename.upper(), "..%5C" + filename):
+        assert client.get(f"{PREFIX}/media/demo/{other}").status_code == 404
+    assert client.head(url, headers={"Host": "machine.test"}).status_code == 404
+    job.summary.preview_filename = "other.jpg"
+    assert 'alt="Fotogramas de las jugadas anotadas"' not in client.get(PREFIX + "/games/demo").text
+    job.summary.preview_filename = filename
+    (folder / filename).unlink()
+    assert client.get(url).status_code == 404
+    assert f'src="{url}"' not in client.get(PREFIX + "/games/demo").text
+
+
 def test_dynamic_html_and_internal_links(site):
     client, auth, manager = site
     key = auth.issue("rita", "web", {"read"})
@@ -183,7 +247,9 @@ def test_dynamic_html_and_internal_links(site):
     for path in ("/?from=demo", "/games/demo"):
         page = client.get(PREFIX + path)
         assert page.status_code == 200
-        assert marker not in page.text and "&lt;b" in page.text and r"\u003cb" in page.text
+        assert marker not in page.text and "&lt;b" in page.text
+        if path.startswith("/?from"):
+            assert r"\u003cb" in page.text  # prefilled form data is embedded as JSON
         assert "/api/games" not in page.text and "/web/games" in page.text
         assert f'href="{PREFIX}/"' in page.text
         nonce = re.search(r'<script nonce="([^"]+)"', page.text)[1]
@@ -194,3 +260,64 @@ def test_dynamic_html_and_internal_links(site):
     page = client.get(PREFIX + "/games/demo")
     assert marker not in page.text and r"\u003cb" in page.text and "&lt;b" in page.text
     assert f'href="{PREFIX}/media/demo/Final%201.mp4?download=1"' in page.text
+
+
+def test_activity_panel_and_failed_job_download(site):
+    client, auth, manager = site
+    key = auth.issue("rita", "web", {"read"})
+    req = AnalyzeGameRequest(source="https://youtu.be/abcdef01234", title="Título privado")
+    now = datetime.now(timezone.utc)
+    job = JobState(
+        job_id="demo", title=req.title, source=req.source, request=req, stage=JobStage.AUDITING,
+        activity=[JobActivity(timestamp=now, message="Storyboards listos"),
+                  JobActivity(timestamp=now, message="Consultando <modelo> · Intento 2/3"),
+                  JobActivity(timestamp=now, message=(
+                      "Renderizado clip: https://example.test/?token=private custom-vision-credential"
+                  ))],
+    )
+    manager.get_job.return_value = job
+    page_url = PREFIX + "/games/demo"
+    export_url = PREFIX + "/web/games/demo/activity.txt"
+    assert client.get(export_url).status_code == 401
+    assert _login(client, key).status_code == 303
+
+    page = client.get(page_url).text
+    assert "Actividad del análisis" in page and "Se actualiza solo cada 4 s" in page
+    assert page.index("Consultando &lt;modelo&gt;") < page.index("Storyboards listos")
+    assert "Descargar registro" not in page
+    assert client.get(export_url).status_code == 404
+
+    job.stage = JobStage.FAILED
+    job.error = "respuesta privada del proveedor"
+    assert f'href="{export_url}"' in client.get(page_url).text
+    result = client.get(export_url)
+    assert result.status_code == 200 and result.headers["content-type"].startswith("text/plain")
+    assert result.headers["content-disposition"] == 'attachment; filename="basket-scout-demo.txt"'
+    assert result.text.index("Storyboards listos") < result.text.index("Consultando <modelo>")
+    assert "Renderizado clip:" in result.text
+    assert "example.test" not in result.text and "custom-vision-credential" not in result.text
+    assert now.isoformat() in result.text
+    assert all(value not in result.text for value in (job.error, req.title, req.source))
+
+    job.activity.clear()
+    assert "Todavía no hay actividad registrada" in client.get(page_url).text
+    assert client.get(export_url).status_code == 404
+
+
+def test_reviewed_baskets_table_is_rendered_and_escaped(site):
+    from app.models import CandidateAudit
+
+    client, auth, manager = site
+    key = auth.issue("rita", "web", {"read"})
+    req = AnalyzeGameRequest(source="https://youtu.be/abcdef01234")
+    job = JobState(job_id="demo", title="t", source=req.source, request=req, stage=JobStage.COMPLETED)
+    marker = '<b title="A&B">'
+    job.summary = GameSummary(game_id="demo", title="t", source=req.source, candidate_audit=[
+        CandidateAudit(period="P1", yt_sec=70, yt_timestamp="01:10", origin="MARCADOR",
+                       verified=True, basket_points=2, scorer_number=marker),
+    ])
+    manager.get_job.return_value = job
+    assert _login(client, key).status_code == 303
+    page = client.get(PREFIX + "/games/demo")
+    assert 'id="auditBox"' in page.text and 'id="auditRows"' in page.text
+    assert marker not in page.text and r"<b" in page.text
