@@ -414,7 +414,7 @@ sequenceDiagram
         Loc-->>AC: RuntimeError "Respuesta del localizador no válida"
     end
 
-    alt subió el marcador, posible canasta o algún momento localizado
+    alt subió el marcador, possible_scoring, categoría TIRO_LIBRE / DOBLE /<br/>TRIPLE / ASISTENCIA o algún momento localizado
         AC->>B: centros = pase, lanzamiento, entrada
         B->>B: por centro, ±0,8 s de frames consecutivos<br/>hojas de hasta 12 frames 640×360 rotuladas "F<índice> | YT s"
         B-->>AC: FrameSheet[] (first, stop)
@@ -455,7 +455,7 @@ sequenceDiagram
 
 ## 8. Fase 4b: consolidación por período
 
-Varias candidatas del escaneo pueden ser la misma canasta (por ejemplo, el marcador sube unos segundos después). Se agrupan por `make_frame` y solo se conservan las atribuciones en las que todas coinciden.
+Varias candidatas del escaneo pueden ser la misma canasta (por ejemplo, el marcador sube unos segundos después). Se agrupan por `make_frame` y cada rol se conserva si los valores conocidos son compatibles: se ignoran los `None`, así que una candidata puede aportar el anotador y otra el asistente. Si dos candidatas dan valores distintos para un rol, ese rol se anula, y sin puntos válidos se anulan ambos roles.
 
 ```mermaid
 sequenceDiagram
@@ -486,7 +486,7 @@ sequenceDiagram
         loop por grupo
             opt más de una candidata
                 A->>M: eventos del grupo
-                M->>M: puntos, anotador y asistente solo si todos coinciden<br/>une ventanas de clip y keyframes
+                M->>M: puntos, anotador y asistente si los valores conocidos<br/>son compatibles (ignora None, si chocan se anula el rol)<br/>sin puntos válidos se anulan ambos roles<br/>une ventanas de clip y keyframes
                 M-->>A: evento combinado
                 A->>A: nota "N candidatas corresponden a una sola canasta"
             end
@@ -724,7 +724,7 @@ sequenceDiagram
     participant W as Hilo de trabajo
     participant FF as proceso ffmpeg / petición HTTP
 
-    U->>Ops: POST /games/<id>/cancel
+    U->>Ops: POST /web/games/<id>/cancel o /api/games/<id>/cancel
     Ops->>JM: cancel(job_id)
     JM->>JM: lock, get_job()
     alt no existe
@@ -747,7 +747,7 @@ sequenceDiagram
         W->>JM: finally: _active = None, _stop.clear()
     end
 
-    U->>Ops: DELETE /games/<id>
+    U->>Ops: DELETE /web/games/<id> o /api/games/<id>
     Ops->>JM: delete(job_id)
     alt activo o en etapa activa
         JM-->>Ops: JobBusyError
