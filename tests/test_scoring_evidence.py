@@ -398,3 +398,35 @@ def test_pre_scoreboard_tail_is_verified_without_jumping_past_increment(game, tm
     assert (play.basket_points, play.scorer_number) == (2, "7")
     assert stats[0].points == 2
     assert reviewed[0].make_frame == 130
+
+
+def test_parse_rim_xy_rejects_scoreboard_and_wrong_side():
+    assert pipeline._parse_rim_xy([573, 185], "RIGHT") == (573, 185)
+    assert pipeline._parse_rim_xy([573, 910], "RIGHT") is None  # scoreboard at bottom
+    assert pipeline._parse_rim_xy([120, 200], "RIGHT") is None  # wrong rim side
+    assert pipeline._parse_rim_xy([880, 200], "LEFT") is None
+    assert pipeline._parse_rim_xy([True, 200], "LEFT") is None
+
+
+def test_bursts_zoom_around_rim_xy_excluding_empty_floor_and_ceiling(tmp_path):
+    from app.scoring_evidence import BURST_HEADER_H, BURST_TILE_H, BURST_TILE_W, FramePeriod, build_bursts
+
+    path = tmp_path / "gym.mp4"
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 10, (1920, 1080))
+    try:
+        for _ in range(30):
+            frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+            frame[100:460, 700:1280] = (0, 255, 0)   # green action zone around rim (573, 185)
+            frame[780:, :] = (0, 0, 255)             # red empty bottom floor / scoreboard
+            writer.write(frame)
+    finally:
+        writer.release()
+
+    video = FramePeriod.open(path, 0.0, None)
+    sheets = build_bursts(
+        video, (0.0, 3.0), [1.5], tmp_path / "roi_b.jpg", lambda: None, None,
+        "RIGHT", (573, 185),
+    )
+    with Image.open(sheets[0].path) as im:
+        center_px = im.getpixel((BURST_TILE_W // 2, BURST_HEADER_H + BURST_TILE_H // 2))
+        assert center_px[1] > 180 and center_px[0] < 80  # zoomed right onto the green hoop/paint zone

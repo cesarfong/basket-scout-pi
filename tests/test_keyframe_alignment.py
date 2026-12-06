@@ -108,3 +108,33 @@ def test_reference_keyframes_scale_to_a_local_full_hd_clip(tmp_path: Path) -> No
     # Reference (950, 400) -> (1425, 600) in 1080p; the ring's right edge is 32 px further.
     assert frame[600, 1457].max() > 160
     assert frame[400, 982].max() < 120  # nothing at the unscaled position
+
+
+def test_tile_keyframes_maps_vertical_and_horizontal_rim_roi_crop(tmp_path: Path) -> None:
+    import cv2
+
+    width, height, fps, offset = 1920, 1080, 10, 100.0
+    path = tmp_path / "roi.mp4"
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
+    true_x, true_y = 1080, 380  # near center-right rim & under-basket players
+    for _ in range(130):
+        frame = np.full((height, width, 3), 40, np.uint8)
+        cv2.circle(frame, (true_x, true_y), 14, (0, 0, 255), -1)
+        writer.write(frame)
+    writer.release()
+
+    video = FramePeriod.open(path, offset, None)
+    grid = pipeline.build_zoom_grid(video, (offset, offset + 12), "RIGHT", tmp_path / "roi.jpg", (573, 185))
+    assert (grid.x0, grid.y0, grid.crop_w, grid.crop_h) == (382, 52, 998, 670)
+    sheet = cv2.imread(str(grid.path))
+    found = _find_red(sheet[0:pipeline.ZOOM_TILE_H, 0:pipeline.ZOOM_TILE_W])
+    assert found is not None
+    keyframes = pipeline.tile_keyframes(
+        [{"tile_idx": 0, "player_number": "31", "x": found[0], "head_y": found[1] - 20, "feet_y": found[1] + 20}],
+        grid,
+    )
+    assert len(keyframes) == 1
+    _, number, x, head, feet = keyframes[0]
+    assert number == "31"
+    assert abs(x - true_x * 1280 / width) <= 4
+    assert abs((head + feet) / 2 - true_y * 720 / height) <= 4
