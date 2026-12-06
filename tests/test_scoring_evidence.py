@@ -254,17 +254,22 @@ def test_bursts_cover_duration_at_high_fps(tmp_path, monkeypatch):
 
 
 def test_no_basket_coaching_play_keeps_located_participants(game, tmp_path, monkeypatch):
+    calls = []
+
     def vision(settings, stage, prompt, images, *, on_attempt=None):
         if stage == "scan":
             return {"scoreboard_increments_yt_sec": [], "notable_hustle_yt_sec": [104]}
         if "Locate the action" in prompt:
+            calls.append("locate")
             return dict(include_clip=True, category="MEJORAR", title="Tiro forzado", release_yt_sec=103,
                         player_numbers=["7"], keyframes=[dict(tile_idx=11, player_number="7", x=240,
                                                               head_y=54, feet_y=216)])
+        calls.append("verify")
         return dict(basket_points=0, make_frame=None)
 
     monkeypatch.setattr(pipeline, "_vision_generate_json", vision)
     plays, stats, _, _ = _run(game, tmp_path)
+    assert calls == ["locate", "verify"]
     play, = plays
     assert play.category == "MEJORAR" and play.player_numbers == ["7"] and play.keyframes
     assert (play.scorer_number, play.assist_number, play.basket_points) == (None, None, 0)

@@ -133,3 +133,64 @@ def test_retry_after_cannot_extend_request_budget(monkeypatch, clock):
     post.assert_awaited_once()
     assert clock.monotonic() == 180
     assert "HTTP 429" in err.value.diagnostic and "Quota exceeded" in err.value.diagnostic
+
+
+def test_gemini_thinking_level_bounds_and_thought_parts(tmp_path, monkeypatch):
+    from app.config import Settings
+
+    img = tmp_path / "tile.jpg"
+    img.write_bytes(b"\xff\xd8\xff\xe0img")
+    payloads = []
+
+    async def post(url, **kwargs):
+        payloads.append(kwargs["json"])
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [
+                {"text": "internal thought", "thought": True},
+                {"text": '{"ok": true}'},
+            ]}}]},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(pipeline, "_post_vision", post)
+    cfg = Settings(
+        gemini_api_key="AIza-test", gemini_scan_model="gemini-3.8-flash",
+        gemini_audit_model="gemini-4-carbon", host="127.0.0.1", port=8080,
+        public_base_url="http://localhost:8080", data_dir=tmp_path, ffmpeg_bin="ffmpeg",
+    )
+
+    assert pipeline._vision_generate_json(cfg, "scan", "Analyze storyboard", [img]) == {"ok": True}
+    assert pipeline._vision_generate_json(cfg, "audit", "Locate the action around YT 10s", [img]) == {"ok": True}
+    assert pipeline._vision_generate_json(cfg, "audit", "Verify this ONE team scoring candidate", [img]) == {"ok": True}
+    assert pipeline._vision_generate_json(cfg, "audit", "Summarize game", []) == {"ok": True}
+    assert [p["generationConfig"]["thinkingConfig"] for p in payloads] == [
+        {"thinkingLevel": "LOW"},
+        {"thinkingLevel": "LOW"},
+        {"thinkingLevel": "MEDIUM"},
+        {"thinkingLevel": "LOW"},
+    ]
+
+
+def test_post_vision_uses_full_request_budget(monkeypatch):
+    import asyncio
+
+    seen_timeouts = []
+
+    class FakeClient:
+        def __init__(self, *, timeout):
+            seen_timeouts.append(timeout)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, **kwargs):
+            return httpx.Response(200, json={"ok": True}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(pipeline.httpx, "AsyncClient", FakeClient)
+    resp = asyncio.run(pipeline._post_vision("https://example.test", headers={}, json={}, deadline=999999999.0))
+    assert resp.status_code == 200
+    assert seen_timeouts == [httpx.Timeout(pipeline.VISION_REQUEST_BUDGET_SEC, connect=15.0)]
