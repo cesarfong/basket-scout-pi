@@ -24,7 +24,10 @@ def game(tmp_path):
         assert writer.isOpened()
         for i in range(225):
             bits = np.array([255 if i & (1 << bit) else 0 for bit in range(8)], dtype=np.uint8)
-            writer.write(np.broadcast_to(bits.repeat(16)[None, :, None], (72, 128, 3)).copy())
+            frame = np.zeros((72, 128, 3), dtype=np.uint8)
+            # Write the 8-bit frame barcode inside the 65% RIGHT offensive crop (x=45..125).
+            frame[:, 45:125] = bits.repeat(10)[None, :, None]
+            writer.write(frame)
     finally:
         writer.release()
     return {"label": "P1", "path": path, "yt_offset": 90.4}
@@ -44,15 +47,20 @@ def _run(game, directory, provider="gemini"):
 
 
 def _indices(image):
-    assert image.format == "JPEG" and image.width == 2560
+    from app.scoring_evidence import BURST_HEADER_H, BURST_TILE_H, BURST_TILE_W
+
+    row_h = BURST_TILE_H + BURST_HEADER_H
+    assert image.format == "JPEG" and image.width == 4 * BURST_TILE_W
     result = []
-    for y in range(0, image.height, 384):
-        for x in range(0, image.width, 640):
-            # Every occupied tile has a frame/time label above its full-court image.
-            if image.crop((x, y, x + 250, y + 24)).getextrema()[0][1] < 180:
+    for y in range(0, image.height, row_h):
+        for x in range(0, image.width, BURST_TILE_W):
+            # Every occupied tile has a frame/time label above its cropped-court image.
+            if image.crop((x, y, x + 250, y + BURST_HEADER_H)).getextrema()[0][1] < 180:
                 continue
-            result.append(sum(1 << bit for bit in range(8)
-                              if image.getpixel((x + 40 + bit * 80, y + 150))[0] > 128))
+            result.append(sum(
+                1 << bit for bit in range(8)
+                if image.getpixel((x + round((10 * bit + 5) * BURST_TILE_W / 83), y + 200))[0] > 128
+            ))
     assert result == list(range(result[0], result[-1] + 1))
     return result
 
@@ -80,7 +88,7 @@ def test_wire_jpegs_locate_rejected_increment_and_extend_clip(
                           category="MEJORAR", scorer_number="7", assist_number="10")
             if calls.count("locate") == 2:
                 output.update(pass_yt_sec=93.1, release_yt_sec=95, make_yt_sec=95.9)
-            output["keyframes"] = [dict(tile_idx=1, player_number=n, x=240, head_y=54, feet_y=216)
+            output["keyframes"] = [dict(tile_idx=1, player_number=n, x=240, head_y=104, feet_y=312)
                                    for n in ("7", "10")]
         else:
             calls.append("verify")
@@ -121,8 +129,8 @@ def test_wire_jpegs_locate_rejected_increment_and_extend_clip(
     assert play.clip_duration_sec + play.clip_start_sec + 90.4 == pytest.approx(113)
     # Overview 98-110.13s: tile 1 is frame 57 + round(90 / 11) = 65, exactly as labelled.
     kf = next(k for k in play.keyframes if k.t_sec == pytest.approx((65 - first) / 7.5))
-    # 128x72 source, RIGHT rim: crop x0 = 45, width 83 -> reference 1280x720 is 10x the source.
-    assert (kf.x_px, kf.head_y, kf.feet_y) == (865, 144, 576)
+    # 128x72 source, RIGHT rim: crop x0 = 45, width 83 -> reference 1280x720 scales 480x416 cleanly.
+    assert (kf.x_px, kf.head_y, kf.feet_y) == (865, 180, 540)
     if provider == "gemini":
         assert (play.category, play.scorer_number, play.assist_number) == ("ASISTENCIA", None, "10")
         assert "#7" not in play.title + play.coach_tip
@@ -274,6 +282,65 @@ def test_no_basket_coaching_play_keeps_located_participants(game, tmp_path, monk
     assert play.category == "MEJORAR" and play.player_numbers == ["7"] and play.keyframes
     assert (play.scorer_number, play.assist_number, play.basket_points) == (None, None, 0)
     assert [(s.points, s.assists) for s in stats] == [(0, 0), (0, 0)]
+
+
+def test_burst_centers_cover_delayed_scoreboard_when_locator_has_no_times():
+    centers = pipeline._burst_centers({"include_clip": False}, (617.0, 629.0))
+    assert centers == pytest.approx([622.4, 624.2, 625.8, 626.0, 627.0, 627.8])
+    # With ±0.9s per burst (BURST_SEC=1.8), coverage spans 621.5s..628.7s.
+
+
+def test_no_timestamp_fallback_verifies_recent_basket(game, tmp_path, monkeypatch):
+    from app.scoring_evidence import FramePeriod
+
+    video = FramePeriod.open(game["path"], game["yt_offset"], None)
+    recent_make = round((109.5 - video.offset) * video.fps)
+    monkeypatch.setattr(pipeline, "build_zoom_grid", lambda *args: None)
+    monkeypatch.setattr(
+        pipeline, "_locate_play",
+        lambda *args: {"include_clip": False, "possible_scoring": True},
+    )
+
+    def verify(_settings, _roster, sheets, anchor=None):
+        assert any(sheet.first <= recent_make < sheet.stop for sheet in sheets)
+        return {"make_frame": recent_make, "basket_points": 2}
+
+    monkeypatch.setattr(pipeline, "_verify_bursts", verify)
+    settings = Settings(
+        gemini_api_key="test", gemini_scan_model="scan", gemini_audit_model="audit",
+        host="localhost", port=8080, public_base_url="http://localhost",
+        data_dir=tmp_path, ffmpeg_bin="ffmpeg",
+    )
+    candidate = pipeline._Candidate("RIGHT", score_increment=True)
+    audited = pipeline._audit_candidate(
+        settings, video, "P1", 110, candidate, "", set(), tmp_path,
+    )
+    assert audited.event["basket_points"] == 2
+
+
+def test_bursts_crop_to_attacked_basket(tmp_path):
+    from app.scoring_evidence import BURST_HEADER_H, BURST_TILE_H, BURST_TILE_W, FramePeriod, build_bursts
+
+    path = tmp_path / "half.mp4"
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 10, (200, 100))
+    try:
+        for _ in range(30):
+            frame = np.zeros((100, 200, 3), dtype=np.uint8)
+            frame[:, :70] = (0, 0, 255)    # red on far LEFT (not visible on RIGHT crop)
+            frame[:, 130:] = (0, 255, 0)   # green on far RIGHT (visible on RIGHT crop)
+            writer.write(frame)
+    finally:
+        writer.release()
+
+    video = FramePeriod.open(path, 0.0, None)
+    right_sheets = build_bursts(video, (0.0, 3.0), [1.5], tmp_path / "r.jpg", lambda: None, None, "RIGHT")
+    with Image.open(right_sheets[0].path) as im:
+        sample = im.getpixel((BURST_TILE_W - 20, BURST_HEADER_H + BURST_TILE_H // 2))
+        assert sample[1] > 180 and sample[0] < 80
+    left_sheets = build_bursts(video, (0.0, 3.0), [1.5], tmp_path / "l.jpg", lambda: None, None, "LEFT")
+    with Image.open(left_sheets[0].path) as im:
+        sample = im.getpixel((20, BURST_HEADER_H + BURST_TILE_H // 2))
+        assert sample[0] > 180 and sample[1] < 80
 
 
 def test_discarded_teammate_basket_is_listed_and_bad_keyframes_do_not_fail_the_job(

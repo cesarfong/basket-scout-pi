@@ -606,7 +606,7 @@ def build_storyboards(
 # 1280x720 reference frame of the full video (see PlayerKeyframe); rendering scales that.
 ZOOM_COLS, ZOOM_ROWS = 4, 3
 ZOOM_TILES = ZOOM_COLS * ZOOM_ROWS
-ZOOM_TILE_W, ZOOM_TILE_H = 480, 270
+ZOOM_TILE_W, ZOOM_TILE_H = 480, 416
 ZOOM_CROP_FRACTION = 0.65
 REF_W, REF_H = 1280, 720
 
@@ -623,7 +623,7 @@ class ZoomGrid:
     crop_w: int
 
     def to_reference(self, x_tile: float, y_tile: float) -> tuple[float, float]:
-        """Map a pixel inside one 480x270 tile to the 1280x720 reference frame."""
+        """Map a pixel inside one 480x416 tile to the 1280x720 reference frame."""
         x_src = self.x0 + x_tile * self.crop_w / ZOOM_TILE_W
         y_src = y_tile * self.height / ZOOM_TILE_H
         return x_src * REF_W / self.width, y_src * REF_H / self.height
@@ -638,7 +638,7 @@ def build_zoom_grid(
     """Create a 4x3 (12s) offensive-rim sequence around a candidate play.
 
     Tiles are numbered 0-11 (left to right, top to bottom) so the locator can report player
-    positions as (tile_idx, x, y) inside one 480x270 tile; see ZoomGrid.to_reference.
+    positions as (tile_idx, x, y) inside one 480x416 tile; see ZoomGrid.to_reference.
     """
     import cv2
     from PIL import Image, ImageDraw
@@ -1163,6 +1163,10 @@ def _burst_centers(overview: dict, window: tuple[float, float]) -> list[float]:
         return t if type(t) in (float, int) and math.isfinite(t) else None
 
     passed, release, make = (moment(k) for k in ("pass_yt_sec", "release_yt_sec", "make_yt_sec"))
+    if passed is None and release is None and make is None:
+        # Cover delayed-scoreboard plays and retain the near-anchor range for recent baskets.
+        return [window[1] - 6.6, window[1] - 4.8, window[1] - 3.2,
+                window[1] - 3.0, window[1] - 2.0, window[1] - 1.2]
     if release is None:
         release = make - 0.8 if make is not None else window[1] - 2
         if passed is not None and make is None:
@@ -1173,7 +1177,8 @@ def _burst_centers(overview: dict, window: tuple[float, float]) -> list[float]:
 def _verify_bursts(settings, roster, sheets, anchor=None):
     sheets = sorted(sheets, key=lambda s: s.first)
     prompt = (
-        "Verify this ONE team scoring candidate using ONLY the attached ordered JPEG frame bursts. "
+        "Verify this ONE team scoring candidate using ONLY the attached ordered JPEG frame bursts, "
+        "which are cropped/zoomed onto the offensive half attacking the team's basket. "
         "Tiles read left to right then top to bottom. F labels are absolute MP4 frame indices, "
         "not tile numbers. Frames inside a burst are consecutive; never infer a pass, identity or "
         "make across an ambiguous gap. Ignore unrelated possessions and scoreboard-only evidence.\n"
@@ -1395,7 +1400,12 @@ def _audit_candidate(settings, video, label, sec, candidate, roster, tracked, zo
         sheets: list[FrameSheet] = []
 
         def gather(w, view):
-            sheets.extend(build_bursts(video, w, _burst_centers(view, w), base, _cancel_check.get(), font))
+            sheets.extend(
+                build_bursts(
+                    video, w, _burst_centers(view, w), base, _cancel_check.get(), font,
+                    candidate.direction,
+                )
+            )
 
         def expand(direction):
             extra = ((max(video.start, window[0] - 12), window[0]) if direction == "earlier"
