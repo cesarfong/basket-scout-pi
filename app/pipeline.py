@@ -1164,9 +1164,9 @@ def _burst_centers(overview: dict, window: tuple[float, float]) -> list[float]:
 
     passed, release, make = (moment(k) for k in ("pass_yt_sec", "release_yt_sec", "make_yt_sec"))
     if passed is None and release is None and make is None:
-        # When the sparse overview misses the exact seconds, cover -2.1s to -7.5s continuously
-        # before the window end (typical 2-6s scoreboard delay) instead of only the last 3s.
-        return [window[1] - 6.6, window[1] - 4.8, window[1] - 3.0]
+        # Cover delayed-scoreboard plays and retain the near-anchor range for recent baskets.
+        return [window[1] - 6.6, window[1] - 4.8, window[1] - 3.2,
+                window[1] - 3.0, window[1] - 2.0, window[1] - 1.2]
     if release is None:
         release = make - 0.8 if make is not None else window[1] - 2
         if passed is not None and make is None:

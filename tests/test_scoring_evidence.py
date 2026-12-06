@@ -286,8 +286,36 @@ def test_no_basket_coaching_play_keeps_located_participants(game, tmp_path, monk
 
 def test_burst_centers_cover_delayed_scoreboard_when_locator_has_no_times():
     centers = pipeline._burst_centers({"include_clip": False}, (617.0, 629.0))
-    assert centers == pytest.approx([622.4, 624.2, 626.0])
-    # With ±0.9s per burst (BURST_SEC=1.8), these three centers span 621.5s..626.9s (2.1s..7.5s delay).
+    assert centers == pytest.approx([622.4, 624.2, 625.8, 626.0, 627.0, 627.8])
+    # With ±0.9s per burst (BURST_SEC=1.8), coverage spans 621.5s..628.7s.
+
+
+def test_no_timestamp_fallback_verifies_recent_basket(game, tmp_path, monkeypatch):
+    from app.scoring_evidence import FramePeriod
+
+    video = FramePeriod.open(game["path"], game["yt_offset"], None)
+    recent_make = round((109.5 - video.offset) * video.fps)
+    monkeypatch.setattr(pipeline, "build_zoom_grid", lambda *args: None)
+    monkeypatch.setattr(
+        pipeline, "_locate_play",
+        lambda *args: {"include_clip": False, "possible_scoring": True},
+    )
+
+    def verify(_settings, _roster, sheets, anchor=None):
+        assert any(sheet.first <= recent_make < sheet.stop for sheet in sheets)
+        return {"make_frame": recent_make, "basket_points": 2}
+
+    monkeypatch.setattr(pipeline, "_verify_bursts", verify)
+    settings = Settings(
+        gemini_api_key="test", gemini_scan_model="scan", gemini_audit_model="audit",
+        host="localhost", port=8080, public_base_url="http://localhost",
+        data_dir=tmp_path, ffmpeg_bin="ffmpeg",
+    )
+    candidate = pipeline._Candidate("RIGHT", score_increment=True)
+    audited = pipeline._audit_candidate(
+        settings, video, "P1", 110, candidate, "", set(), tmp_path,
+    )
+    assert audited.event["basket_points"] == 2
 
 
 def test_bursts_crop_to_attacked_basket(tmp_path):
