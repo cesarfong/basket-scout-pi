@@ -1040,6 +1040,12 @@ def _scan_period_batches(
     keeps its own attack direction, so a full-game video that
     switches rims at halftime is still zoomed on the correct side.
     """
+    period_cfg = next((p for p in request.periods if p.label == label), None)
+    forced_direction = (
+        period_cfg.attack_direction
+        if period_cfg and period_cfg.attack_direction in {"LEFT", "RIGHT"}
+        else None
+    )
     sheet_span = STORYBOARD_TILES_PER_SHEET * interval_sec
     batches = [
         sheets[i : i + SCAN_SHEETS_PER_CALL] for i in range(0, len(sheets), SCAN_SHEETS_PER_CALL)
@@ -1058,11 +1064,20 @@ def _scan_period_batches(
             f"- {p.name} (#{p.number}, {p.uniform}; {p.shoes}; {p.socks})"
             for p in request.players
         )
+        direction_hint = (
+            f"Confirmed attack direction for this period: {forced_direction} basket "
+            f"(only record scoreboard increments or visible baskets for {request.team_name_on_scoreboard} "
+            f"attacking {forced_direction}; ignore opponent baskets on the opposite rim).\n"
+            if forced_direction
+            else "Verify which rim (LEFT or RIGHT of the frame) this team's uniform actually attacks "
+                 "before its score increases; teams switch sides after halftime.\n"
+        )
         prompt = (
             f"Analyze these basketball storyboard contact sheets for period {label}, "
             f"covering YouTube time {format_mmss(start)} to {format_mmss(end)}.\n"
             f"Team on scoreboard: {request.team_name_on_scoreboard}.\n"
             f"Tracked players:\n{roster_lines}\n"
+            f"{direction_hint}"
             "Each tile is labeled with its YouTube timestamp (YT MM:SS).\n"
             "Return JSON with keys:\n"
             '  "attack_direction": "LEFT" or "RIGHT" (which rim the team attacks),\n'
@@ -1083,7 +1098,7 @@ def _scan_period_batches(
             "scoreboard_increments_yt_sec", "notable_hustle_yt_sec"
         } & res.keys():
             raise RuntimeError("Respuesta del escaneo no válida: faltan las candidatas del período.")
-        direction = str(res.get("attack_direction", "RIGHT")).upper()
+        direction = forced_direction or str(res.get("attack_direction", "RIGHT")).upper()
         if direction not in {"LEFT", "RIGHT"}:
             direction = "RIGHT"
         spans.append((start, end, direction))
@@ -1098,7 +1113,9 @@ def _scan_period_batches(
         if saved is not None and not cached:
             _save_checkpoint(saved, res)
 
-    if request.periods and spans:
+    if forced_direction:
+        notes = [f"{label}: equipo ataca aro {forced_direction} (configurado)"]
+    elif request.periods and spans:
         # A single quarter never switches rims mid-period; majority-vote removes noisy flips.
         left_count = sum(1 for _, _, d in spans if d == "LEFT")
         right_count = len(spans) - left_count
@@ -1418,6 +1435,21 @@ def _audit_candidate(settings, video, label, sec, candidate, roster, tracked, zo
             gather(extra, view)
             return True
 
+        def gather_tail(tail_start: float) -> bool:
+            if tail_start >= window[1] - 0.25:
+                return False
+            span = window[1] - tail_start
+            n_centers = max(1, math.ceil(span / 1.8))
+            centers = [min(window[1] - 0.9, tail_start + 0.9 + 1.8 * i) for i in range(n_centers)]
+            before = len(sheets)
+            sheets.extend(
+                build_bursts(
+                    video, (tail_start, window[1]), centers, base, _cancel_check.get(), font,
+                    candidate.direction,
+                )
+            )
+            return len(sheets) > before
+
         gather(window, overview)
         direction = overview.get("search_direction")
         if direction not in ("earlier", "later"):
@@ -1431,13 +1463,29 @@ def _audit_candidate(settings, video, label, sec, candidate, roster, tracked, zo
         raw = _verify_bursts(settings, context, sheets)
         roles = resolve_attribution(raw, tracked, sheets)
         direction = raw.get("search_direction")
-        if direction not in ("earlier", "later") and candidate.score_increment and not roles["basket_points"]:
-            direction = "earlier"  # A delayed scoreboard often places the play before the locator.
-        if not expanded and direction in ("earlier", "later") and expand(direction):
-            anchor = raw.get("make_frame") if roles["basket_points"] else None
-            more = _verify_bursts(settings, context, sheets, anchor)
+        _, stop_win = video.indices(window)
+        max_stop = max((s.stop for s in sheets), default=stop_win)
+        missing_pre_scoreboard_tail = (
+            candidate.score_increment
+            and not roles["basket_points"]
+            and bool(sheets)
+            and direction != "earlier"
+            and max_stop < stop_win - round(1.5 * video.fps)
+        )
+        if missing_pre_scoreboard_tail and gather_tail(video.time(max_stop)):
+            more = _verify_bursts(settings, context, sheets)
             raw = _expanded_verdict(raw, roles, more, tracked, sheets)
             roles = resolve_attribution(raw, tracked, sheets)
+        else:
+            if direction not in ("earlier", "later") and candidate.score_increment and not roles["basket_points"]:
+                direction = "earlier"  # A delayed scoreboard often places the play before the locator.
+            if candidate.score_increment and direction == "later":
+                direction = None  # Scoreboard increments follow the basket; don't jump past sec.
+            if not expanded and direction in ("earlier", "later") and expand(direction):
+                anchor = raw.get("make_frame") if roles["basket_points"] else None
+                more = _verify_bursts(settings, context, sheets, anchor)
+                raw = _expanded_verdict(raw, roles, more, tracked, sheets)
+                roles = resolve_attribution(raw, tracked, sheets)
 
         scorer, assister = roles["scorer_number"], roles["assist_number"]
         refs = []

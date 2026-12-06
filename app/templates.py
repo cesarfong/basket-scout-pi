@@ -75,16 +75,16 @@ h1.display { margin:0; font-size:40px; line-height:1.1; }
 .bar > div { height:100%; background:var(--accent); border-radius:999px; }
 
 label.field { display:flex; flex-direction:column; gap:6px; font-size:13px; color:var(--soft); }
-input[type=text], input[type=search] { width:100%; min-width:0; background:var(--inner); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:10px 12px; font-size:14px; }
+input[type=text], input[type=search], select { width:100%; min-width:0; background:var(--inner); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:10px 12px; font-size:14px; font-family:inherit; }
 input::placeholder { color:#7c8ba1; }
-input:focus-visible, button:focus-visible, a:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+input:focus-visible, select:focus-visible, button:focus-visible, a:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 
 @media (max-width: 640px) {
   .topbar-in { padding:10px 16px; }
   .wrap { padding:18px 16px 110px; }
   h1.display { font-size:32px; }
   .mcp code { max-width:150px; }
-  input[type=text], input[type=search] { font-size:16px; padding:12px; }
+  input[type=text], input[type=search], select { font-size:16px; padding:12px; }
 }
 """
 
@@ -279,7 +279,7 @@ _HOME_CSS = """
 .seg { display:inline-flex; background:var(--inner); border:1px solid var(--border); border-radius:10px; padding:4px; gap:4px; }
 .seg button { border:none; background:transparent; color:var(--soft); border-radius:7px; padding:8px 14px; font-size:13px; cursor:pointer; }
 .seg button[aria-checked=true] { background:var(--border); color:var(--text); font-weight:600; }
-.period-row { display:grid; grid-template-columns:90px minmax(0,1fr) minmax(0,1fr) 40px; gap:10px; align-items:center; }
+.period-row { display:grid; grid-template-columns:90px minmax(0,1fr) minmax(0,1fr) 130px 40px; gap:10px; align-items:center; }
 .submit-bar { display:flex; flex-wrap:wrap; align-items:center; gap:14px; }
 .form-error { color:#fca5a5; background:rgba(248,113,113,.1); border:1px solid rgba(248,113,113,.35); border-radius:10px; padding:10px 12px; }
 .job-card { display:flex; flex-direction:column; gap:8px; text-decoration:none; color:var(--text); background:var(--inner); border:1px solid var(--border); border-radius:12px; padding:14px; }
@@ -291,7 +291,7 @@ _HOME_CSS = """
 @media (max-width: 640px) {
   .grid3, .grid4 { grid-template-columns:repeat(2, minmax(0,1fr)); }
   .grid3 .span2 { grid-column:span 2; }
-  .period-row { grid-template-columns:64px minmax(0,1fr) minmax(0,1fr) 40px; gap:6px; }
+  .period-row { grid-template-columns:64px minmax(0,1fr) minmax(0,1fr) 110px 40px; gap:6px; }
   .player-card { flex-wrap:wrap; }
   .seg { display:flex; } .seg button { flex:1 1 0; }
   .swatch { width:44px; height:44px; }
@@ -308,7 +308,7 @@ let players = [Object.assign({}, DATA.defaultPlayer)];
 let editing = null;          // null = closed, -1 = new player, n = editing players[n]
 let editColor = null;
 let periodMode = "full";
-let periods = [{label: "P1", start: "", end: ""}];
+let periods = [{label: "P1", start: "", end: "", direction: "AUTO"}];
 
 const $ = (id) => document.getElementById(id);
 
@@ -406,6 +406,11 @@ function renderPeriods() {
       <input type="text" aria-label="Nombre del período ${i + 1}" placeholder="P${i + 1}" value="${esc(p.label)}" data-pi="${i}" data-pf="label">
       <input type="text" aria-label="Empieza (mm:ss)" placeholder="10:09" value="${esc(p.start)}" data-pi="${i}" data-pf="start" inputmode="numeric">
       <input type="text" aria-label="Termina (mm:ss)" placeholder="18:26" value="${esc(p.end)}" data-pi="${i}" data-pf="end" inputmode="numeric">
+      <select aria-label="Aro atacado del período ${i + 1}" data-pi="${i}" data-pf="direction">
+        <option value="AUTO"${(p.direction || "AUTO") === "AUTO" ? " selected" : ""}>Auto</option>
+        <option value="LEFT"${p.direction === "LEFT" ? " selected" : ""}>Izquierdo</option>
+        <option value="RIGHT"${p.direction === "RIGHT" ? " selected" : ""}>Derecho</option>
+      </select>
       <button type="button" class="btn btn-ghost btn-icon" data-premove="${i}" aria-label="Quitar período ${i + 1}" ${periods.length === 1 ? "disabled" : ""}>×</button>
     </div>`).join("");
 }
@@ -413,16 +418,18 @@ $("periodMode").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-mode]");
   if (b) { periodMode = b.dataset.mode; renderPeriods(); }
 });
-$("periodList").addEventListener("input", (e) => {
+const onPeriodField = (e) => {
   const t = e.target;
   if (t.dataset.pi !== undefined) periods[Number(t.dataset.pi)][t.dataset.pf] = t.value;
-});
+};
+$("periodList").addEventListener("input", onPeriodField);
+$("periodList").addEventListener("change", onPeriodField);
 $("periodList").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-premove]");
   if (b && periods.length > 1) { periods.splice(Number(b.dataset.premove), 1); renderPeriods(); }
 });
 $("addPeriod").addEventListener("click", () => {
-  periods.push({label: "P" + (periods.length + 1), start: "", end: ""});
+  periods.push({label: "P" + (periods.length + 1), start: "", end: "", direction: "AUTO"});
   renderPeriods();
 });
 
@@ -469,7 +476,12 @@ $("newGameForm").addEventListener("submit", (e) => {
       const s = parseTime(p.start), en = parseTime(p.end);
       if (!p.label.trim() || isNaN(s) || isNaN(en)) return showError("Completa nombre, inicio y fin de cada período (mm:ss).");
       if (en <= s) return showError("En " + p.label + " el fin debe ser posterior al inicio.");
-      outPeriods.push({label: p.label.trim().toUpperCase(), start_sec: s, end_sec: en});
+      outPeriods.push({
+        label: p.label.trim().toUpperCase(),
+        start_sec: s,
+        end_sec: en,
+        attack_direction: p.direction || "AUTO",
+      });
     }
   }
   const payload = {
@@ -519,7 +531,9 @@ if (DATA.prefill) {
   players = r.players.map((p) => Object.assign({}, p));
   if (r.periods.length) {
     periodMode = "some";
-    periods = r.periods.map((p) => ({label: p.label, start: fmtTime(p.start_sec), end: fmtTime(p.end_sec)}));
+    periods = r.periods.map((p) => ({
+      label: p.label, start: fmtTime(p.start_sec), end: fmtTime(p.end_sec), direction: p.attack_direction || "AUTO",
+    }));
   }
   updatePreview();
 }
@@ -699,7 +713,7 @@ def render_home_page(
           <button type="button" role="radio" data-mode="some">Solo algunos períodos</button>
         </div>
         <div id="periodRows" class="stack hidden" style="gap:8px;margin-top:14px">
-          <div class="period-row small muted" aria-hidden="true"><span>Período</span><span>Empieza (mm:ss)</span><span>Termina (mm:ss)</span><span></span></div>
+          <div class="period-row small muted" aria-hidden="true"><span>Período</span><span>Empieza (mm:ss)</span><span>Termina (mm:ss)</span><span>Aro atacado</span><span></span></div>
           <div id="periodList" class="stack" style="gap:8px"></div>
           <button type="button" id="addPeriod" class="btn-link small" style="align-self:flex-start;cursor:pointer">+ Agregar período</button>
         </div>

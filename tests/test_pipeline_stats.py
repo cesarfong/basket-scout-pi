@@ -10,7 +10,7 @@ import pytest
 
 from app import pipeline
 from app.config import Settings
-from app.models import AnalyzeGameRequest, PlayEvent, PlayerProfile
+from app.models import AnalyzeGameRequest, PeriodRange, PlayEvent, PlayerProfile
 
 
 def _settings(tmp_path: Path) -> Settings:
@@ -636,3 +636,33 @@ def test_refresh_cache_deletes_cached_period_and_redownloads(
     cached_p1.unlink()
     assert pipeline.prepare_period_videos(req, tmp_path / "jobs/job2", _settings(tmp_path), lambda *a: None) == out
     assert not cached_p1.exists() and out[0]["path"].read_bytes() == b"new-mp4-bytes"
+
+
+def test_configured_period_attack_direction_overrides_stage1_guess_and_renders_in_ui(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.templates import render_home_page
+
+    sheet = tmp_path / "P4_sheet_01.jpg"
+    sheet.write_bytes(b"jpg")
+    prompts = []
+
+    def fake_gemini(api_key: str, model: str, prompt: str, images: list[Path], on_attempt=None) -> dict:
+        prompts.append(prompt)
+        return {"attack_direction": "RIGHT", "scoreboard_increments_yt_sec": [1900], "notable_hustle_yt_sec": []}
+
+    monkeypatch.setattr(pipeline, "_gemini_generate_json", fake_gemini)
+    req = AnalyzeGameRequest(
+        source="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        periods=[PeriodRange(label="P4", start_sec=1800, end_sec=2400, attack_direction="LEFT")],
+        players=_players(),
+    )
+    candidates, notes = pipeline._scan_period_batches(
+        _settings(tmp_path), req, "P4", 1800.0, [sheet], 1, 1, lambda *a: None,
+    )
+    assert candidates[1900].direction == "LEFT"
+    assert notes == ["P4: equipo ataca aro LEFT (configurado)"]
+    assert "Confirmed attack direction for this period: LEFT basket" in prompts[0]
+
+    html = render_home_page([], "http://localhost:8080", queue_positions={})
+    assert "Aro atacado" in html and 'data-pf="direction"' in html

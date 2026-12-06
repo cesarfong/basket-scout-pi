@@ -50,7 +50,7 @@ def create_mcp_server(job_manager: JobManager) -> MCPServer:
             source: Video source allowed by the server.
             title: Game title for the dashboard.
             players: Optional list of player dicts ({name, number, team, position, uniform, shoes, arrow_color}). Defaults to sample player #10.
-            periods: Optional list of period dicts ({label, start_sec, end_sec}).
+            periods: Optional list of period dicts ({label, start_sec, end_sec, attack_direction?}), where attack_direction is AUTO, LEFT, or RIGHT.
             team_name_on_scoreboard: Team name shown on the scoreboard.
             refresh_cache: If true, delete cached YouTube periods and re-download.
         """
