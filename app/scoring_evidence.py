@@ -6,9 +6,33 @@ from pathlib import Path
 from typing import Callable
 
 BURST_SEC = 1.8  # Locator times come from ~1.09s-spaced tiles: ±0.9 s covers rounding error cleanly.
-BURST_TILE_W, BURST_TILE_H = 640, 540
+BURST_TILE_W, BURST_TILE_H = 640, 480
 BURST_HEADER_H = 24
 BURST_CROP_FRACTION = 0.65
+
+
+def offensive_crop_box(
+    width: int,
+    height: int,
+    direction: str,
+    rim_xy: tuple[int, int] | None = None,
+    *,
+    w_fraction: float = 0.44,
+    h_fraction: float = 0.54,
+    fallback_fraction: float = BURST_CROP_FRACTION,
+) -> tuple[int, int, int, int]:
+    """Compute (x0, y0, crop_w, crop_h) focused on the attacked basket and offensive zone."""
+    if rim_xy is not None:
+        rx, ry = rim_xy
+        crop_w = max(1, min(width, int(round(width * w_fraction))))
+        crop_h = max(1, min(height, int(round(height * h_fraction))))
+        x_anchor = 0.72 if direction == "RIGHT" else 0.28
+        x0 = max(0, min(width - crop_w, int(round(rx * width / 1000.0 - x_anchor * crop_w))))
+        y0 = max(0, min(height - crop_h, int(round(ry * height / 1000.0 - 0.22 * crop_h))))
+        return x0, y0, crop_w, crop_h
+    crop_w = max(1, int(width * fallback_fraction))
+    x0 = 0 if direction == "LEFT" else width - crop_w
+    return x0, 0, crop_w, height
 
 
 @dataclass(frozen=True)
@@ -61,6 +85,7 @@ def build_bursts(
     video: FramePeriod, window: tuple[float, float], centers: list[float],
     prefix: Path, check: Callable[[], None], font,
     direction: str | None = None,
+    rim_xy: tuple[int, int] | None = None,
 ) -> list[FrameSheet]:
     """Seek once per burst, crop to the offensive court when known, and read consecutive frames."""
     import cv2
@@ -97,10 +122,9 @@ def build_bursts(
                 if not ok or round(cap.get(cv2.CAP_PROP_POS_FRAMES)) != index + 1:
                     raise RuntimeError(f"No se pudo decodificar el fotograma F{index}.")
                 if direction in ("LEFT", "RIGHT"):
-                    width = frame.shape[1]
-                    crop_w = max(1, int(width * BURST_CROP_FRACTION))
-                    x0 = 0 if direction == "LEFT" else width - crop_w
-                    frame = frame[:, x0:x0 + crop_w]
+                    h, w = frame.shape[:2]
+                    x0, y0, crop_w, crop_h = offensive_crop_box(w, h, direction, rim_xy)
+                    frame = frame[y0:y0 + crop_h, x0:x0 + crop_w]
                 rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                 tile = Image.fromarray(rgb).resize((BURST_TILE_W, BURST_TILE_H), Image.Resampling.BICUBIC)
                 x, y = (position % 4) * BURST_TILE_W, (position // 4) * row_h

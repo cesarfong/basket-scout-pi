@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from PIL import ImageFont
 
 from app.config import PROJECT_ROOT, Settings
-from app.scoring_evidence import FramePeriod, FrameSheet, build_bursts
+from app.scoring_evidence import FramePeriod, FrameSheet, build_bursts, offensive_crop_box
 from app.models import (
     AnalyzeGameRequest,
     CandidateAudit,
@@ -621,11 +621,14 @@ class ZoomGrid:
     height: int
     x0: int
     crop_w: int
+    y0: int = 0
+    crop_h: int | None = None
 
     def to_reference(self, x_tile: float, y_tile: float) -> tuple[float, float]:
         """Map a pixel inside one 480x416 tile to the 1280x720 reference frame."""
+        crop_h = self.crop_h or self.height
         x_src = self.x0 + x_tile * self.crop_w / ZOOM_TILE_W
-        y_src = y_tile * self.height / ZOOM_TILE_H
+        y_src = self.y0 + y_tile * crop_h / ZOOM_TILE_H
         return x_src * REF_W / self.width, y_src * REF_H / self.height
 
 
@@ -634,6 +637,7 @@ def build_zoom_grid(
     window: tuple[float, float],
     attack_direction: str,
     out_path: Path,
+    rim_xy: tuple[int, int] | None = None,
 ) -> ZoomGrid:
     """Create a 4x3 (12s) offensive-rim sequence around a candidate play.
 
@@ -649,7 +653,7 @@ def build_zoom_grid(
     sheet = Image.new("RGB", (ZOOM_COLS * ZOOM_TILE_W, ZOOM_ROWS * ZOOM_TILE_H), (10, 15, 28))
     first, stop = video.indices(window)
     times: list[float] = []
-    width = height = x0 = crop_w = 0
+    width = height = x0 = y0 = crop_w = crop_h = 0
     try:
         for i in range(ZOOM_TILES):
             _cancel_check.get()()
@@ -659,9 +663,11 @@ def build_zoom_grid(
             if not ok:
                 raise RuntimeError(f"No se pudo leer F{index} para el mosaico.")
             height, width = frame.shape[:2]
-            crop_w = max(1, int(width * ZOOM_CROP_FRACTION))
-            x0 = 0 if attack_direction == "LEFT" else width - crop_w
-            rgb = cv2.cvtColor(frame[:, x0:x0 + crop_w], cv2.COLOR_BGR2RGB)
+            x0, y0, crop_w, crop_h = offensive_crop_box(
+                width, height, attack_direction, rim_xy,
+                w_fraction=0.52, h_fraction=0.62, fallback_fraction=ZOOM_CROP_FRACTION,
+            )
+            rgb = cv2.cvtColor(frame[y0:y0 + crop_h, x0:x0 + crop_w], cv2.COLOR_BGR2RGB)
             tile = Image.fromarray(rgb).resize((ZOOM_TILE_W, ZOOM_TILE_H), Image.Resampling.BICUBIC)
             draw = ImageDraw.Draw(tile)
             draw.rectangle([6, 6, 245, 32], fill=(15, 23, 42))
@@ -672,7 +678,7 @@ def build_zoom_grid(
     finally:
         cap.release()
     sheet.save(out_path, quality=88)
-    return ZoomGrid(out_path, tuple(times), width, height, x0, crop_w)
+    return ZoomGrid(out_path, tuple(times), width, height, x0, crop_w, y0, crop_h)
 
 
 def _finite(value: object) -> float | None:
@@ -1020,6 +1026,27 @@ class _Candidate:
     direction: str
     score_increment: bool = False
     hustle: bool = False
+    rim_xy: tuple[int, int] | None = None
+
+
+def _parse_rim_xy(value: object, direction: str) -> tuple[int, int] | None:
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        return None
+    x, y = value
+    if isinstance(x, bool) or isinstance(y, bool):
+        return None
+    if type(x) not in (int, float) or type(y) not in (int, float):
+        return None
+    if not (math.isfinite(x) and math.isfinite(y)):
+        return None
+    rx, ry = round(x), round(y)
+    if not (50 <= ry <= 650):
+        return None
+    if direction == "RIGHT" and not (400 <= rx <= 980):
+        return None
+    if direction == "LEFT" and not (20 <= rx <= 600):
+        return None
+    return rx, ry
 
 
 def _scan_period_batches(
@@ -1051,7 +1078,7 @@ def _scan_period_batches(
         sheets[i : i + SCAN_SHEETS_PER_CALL] for i in range(0, len(sheets), SCAN_SHEETS_PER_CALL)
     ]
     candidates: dict[int, _Candidate] = {}
-    spans: list[tuple[float, float, str]] = []
+    spans: list[tuple[float, float, str, tuple[int, int] | None]] = []
 
     for b_idx, batch in enumerate(batches):
         start = yt_offset + b_idx * SCAN_SHEETS_PER_CALL * sheet_span
@@ -1081,6 +1108,7 @@ def _scan_period_batches(
             "Each tile is labeled with its YouTube timestamp (YT MM:SS).\n"
             "Return JSON with keys:\n"
             '  "attack_direction": "LEFT" or "RIGHT" (which rim the team attacks),\n'
+            '  "rim_xy": [x, y] (integers 0-1000 normalized center of the attacked basketball HOOP/BACKBOARD inside the court frame, NEVER the scoreboard bar, or null),\n'
             '  "scoreboard_increments_yt_sec": [every integer YouTube second when this team\'s score increases or scores a visible basket],\n'
             '  "notable_hustle_yt_sec": [up to 3 integer YouTube seconds where a tracked player drives, rebounds, steals, defends, or has a coachable moment].'
         )
@@ -1101,11 +1129,12 @@ def _scan_period_batches(
         direction = forced_direction or str(res.get("attack_direction", "RIGHT")).upper()
         if direction not in {"LEFT", "RIGHT"}:
             direction = "RIGHT"
-        spans.append((start, end, direction))
+        rim_xy = _parse_rim_xy(res.get("rim_xy"), direction)
+        spans.append((start, end, direction, rim_xy))
         for field in ("scoreboard_increments_yt_sec", "notable_hustle_yt_sec"):
             for sec in res.get(field, []) or []:
                 if type(sec) in (int, float) and math.isfinite(sec):
-                    candidate = candidates.setdefault(int(sec), _Candidate(direction))
+                    candidate = candidates.setdefault(int(sec), _Candidate(direction, rim_xy=rim_xy))
                     if field == "scoreboard_increments_yt_sec":
                         candidate.score_increment = True
                     else:
@@ -1113,22 +1142,39 @@ def _scan_period_batches(
         if saved is not None and not cached:
             _save_checkpoint(saved, res)
 
+    def median_rim(target_dir: str) -> tuple[int, int] | None:
+        pts = [r for _, _, d, r in spans if d == target_dir and r is not None]
+        if not pts:
+            return None
+        xs = sorted(p[0] for p in pts)
+        ys = sorted(p[1] for p in pts)
+        return xs[len(xs) // 2], ys[len(ys) // 2]
+
     if forced_direction:
+        period_rim = median_rim(forced_direction)
+        for candidate in candidates.values():
+            candidate.rim_xy = period_rim
         notes = [f"{label}: equipo ataca aro {forced_direction} (configurado)"]
     elif request.periods and spans:
         # A single quarter never switches rims mid-period; majority-vote removes noisy flips.
-        left_count = sum(1 for _, _, d in spans if d == "LEFT")
+        left_count = sum(1 for _, _, d, _ in spans if d == "LEFT")
         right_count = len(spans) - left_count
         majority = "LEFT" if left_count > right_count else "RIGHT"
+        period_rim = median_rim(majority)
         for candidate in candidates.values():
             candidate.direction = majority
+            candidate.rim_xy = period_rim
         notes = [f"{label}: equipo ataca aro {majority}"]
-    elif len({d for _, _, d in spans}) <= 1:
+    elif len({d for _, _, d, _ in spans}) <= 1:
+        if spans:
+            period_rim = median_rim(spans[0][2])
+            for candidate in candidates.values():
+                candidate.rim_xy = period_rim
         notes = [f"{label}: equipo ataca aro {spans[0][2]}"] if spans else []
     else:
         notes = [
             f"{label} (YT {format_mmss(a)}–{format_mmss(b)}): equipo ataca aro {d}"
-            for a, b, d in spans
+            for a, b, d, _ in spans
         ]
     return candidates, notes
 
@@ -1399,7 +1445,10 @@ def _audit_candidate(settings, video, label, sec, candidate, roster, tracked, zo
     grids: list[ZoomGrid | None] = []
 
     def locate(w, path):
-        grids.append(build_zoom_grid(video, w, candidate.direction, path))
+        if candidate.rim_xy is not None:
+            grids.append(build_zoom_grid(video, w, candidate.direction, path, candidate.rim_xy))
+        else:
+            grids.append(build_zoom_grid(video, w, candidate.direction, path))
         return _locate_play(settings, label, sec, candidate, roster, path)
 
     overview = locate(window, base)
@@ -1417,10 +1466,11 @@ def _audit_candidate(settings, video, label, sec, candidate, roster, tracked, zo
         sheets: list[FrameSheet] = []
 
         def gather(w, view):
+            args = (candidate.direction, candidate.rim_xy) if candidate.rim_xy is not None else (candidate.direction,)
             sheets.extend(
                 build_bursts(
                     video, w, _burst_centers(view, w), base, _cancel_check.get(), font,
-                    candidate.direction,
+                    *args,
                 )
             )
 
@@ -1442,10 +1492,11 @@ def _audit_candidate(settings, video, label, sec, candidate, roster, tracked, zo
             n_centers = max(1, math.ceil(span / 1.8))
             centers = [min(window[1] - 0.9, tail_start + 0.9 + 1.8 * i) for i in range(n_centers)]
             before = len(sheets)
+            args = (candidate.direction, candidate.rim_xy) if candidate.rim_xy is not None else (candidate.direction,)
             sheets.extend(
                 build_bursts(
                     video, (tail_start, window[1]), centers, base, _cancel_check.get(), font,
-                    candidate.direction,
+                    *args,
                 )
             )
             return len(sheets) > before
