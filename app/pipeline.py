@@ -735,6 +735,23 @@ def _decode_model_json(text: str) -> dict:
     return result
 
 
+def _gemini_thinking_level(model: str, prompt: str, has_images: bool) -> str | None:
+    """Bound reasoning effort on Gemini 3/4 models without breaking older/mock model names."""
+    if not re.match(r"^gemini-(?:[3-9]|\d{2,})(?:[.-]|$)", model.strip().lower()):
+        return None
+    if not has_images or "scoreboard_increments_yt_sec" in prompt or "storyboard" in prompt.lower() or "Locate the action" in prompt:
+        return "LOW"
+    return "MEDIUM"
+
+
+def _extract_gemini_text(resp: httpx.Response) -> object:
+    parts = resp.json()["candidates"][0]["content"]["parts"]
+    for part in parts:
+        if isinstance(part, dict) and not part.get("thought") and "text" in part:
+            return part["text"]
+    return parts[0]["text"]
+
+
 def _gemini_generate_json(
     api_key: str,
     model: str,
@@ -753,13 +770,16 @@ def _gemini_generate_json(
         f"https://generativelanguage.googleapis.com/v1beta/models/"
         f"{model}:generateContent"
     )
+    generation_config: dict = {
+        "temperature": 0.0,
+        "seed": 42,
+        "responseMimeType": "application/json",
+    }
+    if thinking_level := _gemini_thinking_level(model, prompt, bool(image_paths)):
+        generation_config["thinkingConfig"] = {"thinkingLevel": thinking_level}
     payload = {
         "contents": [{"parts": parts}],
-        "generationConfig": {
-            "temperature": 0.0,
-            "seed": 42,
-            "responseMimeType": "application/json",
-        },
+        "generationConfig": generation_config,
     }
     def http_hint(status: int) -> str:
         if status == 402:
@@ -776,7 +796,7 @@ def _gemini_generate_json(
 
     return _request_vision_json(
         f"Gemini API ({model})", url, {"x-goog-api-key": api_key}, payload, parts[0],
-        lambda resp: resp.json()["candidates"][0]["content"]["parts"][0]["text"],
+        _extract_gemini_text,
         on_attempt, http_hint,
     )
 
@@ -839,7 +859,7 @@ def _provider_error_detail(resp: httpx.Response, headers: dict[str, str], prompt
 async def _post_vision(
     url: str, *, headers: dict[str, str], json: dict, deadline: float,
 ) -> httpx.Response:
-    async with httpx.AsyncClient(timeout=httpx.Timeout(75.0, connect=15.0)) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(VISION_REQUEST_BUDGET_SEC, connect=15.0)) as client:
         task = asyncio.create_task(client.post(url, json=json, headers=headers))
         try:
             while True:
@@ -1401,7 +1421,7 @@ def _audit_candidate(settings, video, label, sec, candidate, roster, tracked, zo
         raw = _verify_bursts(settings, context, sheets)
         roles = resolve_attribution(raw, tracked, sheets)
         direction = raw.get("search_direction")
-        if direction not in ("earlier", "later") and not roles["basket_points"]:
+        if direction not in ("earlier", "later") and candidate.score_increment and not roles["basket_points"]:
             direction = "earlier"  # A delayed scoreboard often places the play before the locator.
         if not expanded and direction in ("earlier", "later") and expand(direction):
             anchor = raw.get("make_frame") if roles["basket_points"] else None
@@ -1571,7 +1591,7 @@ def _audit_with_gemini(
             JobStage.AUDITING, _audit_progress_pct(idx, len(period_videos), 0.5),
             f"Revisando {total_cands} jugadas en {label}...",
         )
-        pool = ThreadPoolExecutor(max_workers=min(3, total_cands))
+        pool = ThreadPoolExecutor(max_workers=min(2, total_cands))
         try:
             fut_map = {
                 pool.submit(copy_context().run, audit_one, sec): sec
