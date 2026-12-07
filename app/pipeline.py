@@ -1227,9 +1227,8 @@ def _burst_centers(overview: dict, window: tuple[float, float]) -> list[float]:
 
     passed, release, make = (moment(k) for k in ("pass_yt_sec", "release_yt_sec", "make_yt_sec"))
     if passed is None and release is None and make is None:
-        # Cover delayed-scoreboard plays and retain the near-anchor range for recent baskets.
-        return [window[1] - 6.6, window[1] - 4.8, window[1] - 3.2,
-                window[1] - 3.0, window[1] - 2.0, window[1] - 1.2]
+        # Cover -6.3s to -0.3s continuously with 4 bursts of BURST_SEC=1.5s (±0.75s).
+        return [window[1] - 5.55, window[1] - 4.05, window[1] - 2.55, window[1] - 1.05]
     if release is None:
         release = make - 0.8 if make is not None else window[1] - 2
         if passed is not None and make is None:
@@ -1489,8 +1488,8 @@ def _audit_candidate(settings, video, label, sec, candidate, roster, tracked, zo
             if tail_start >= window[1] - 0.25:
                 return False
             span = window[1] - tail_start
-            n_centers = max(1, math.ceil(span / 1.8))
-            centers = [min(window[1] - 0.9, tail_start + 0.9 + 1.8 * i) for i in range(n_centers)]
+            n_centers = max(1, math.ceil(span / 1.5))
+            centers = [min(window[1] - 0.75, tail_start + 0.75 + 1.5 * i) for i in range(n_centers)]
             before = len(sheets)
             args = (candidate.direction, candidate.rim_xy) if candidate.rim_xy is not None else (candidate.direction,)
             sheets.extend(
@@ -1532,11 +1531,15 @@ def _audit_candidate(settings, video, label, sec, candidate, roster, tracked, zo
                 direction = "earlier"  # A delayed scoreboard often places the play before the locator.
             if candidate.score_increment and direction == "later":
                 direction = None  # Scoreboard increments follow the basket; don't jump past sec.
-            if not expanded and direction in ("earlier", "later") and expand(direction):
-                anchor = raw.get("make_frame") if roles["basket_points"] else None
-                more = _verify_bursts(settings, context, sheets, anchor)
-                raw = _expanded_verdict(raw, roles, more, tracked, sheets)
-                roles = resolve_attribution(raw, tracked, sheets)
+            if not expanded and direction in ("earlier", "later"):
+                if not roles["basket_points"] and len(sheets) > 4:
+                    # Keep boundary sheets only so Pass 2 does not re-upload 15+ empty sheets.
+                    sheets[:] = [sheets[0], sheets[-1]]
+                if expand(direction):
+                    anchor = raw.get("make_frame") if roles["basket_points"] else None
+                    more = _verify_bursts(settings, context, sheets, anchor)
+                    raw = _expanded_verdict(raw, roles, more, tracked, sheets)
+                    roles = resolve_attribution(raw, tracked, sheets)
 
         scorer, assister = roles["scorer_number"], roles["assist_number"]
         refs = []
