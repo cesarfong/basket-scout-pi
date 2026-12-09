@@ -5,8 +5,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-BURST_SEC = 1.8  # Locator times come from ~1.09s-spaced tiles: ±0.9 s covers rounding error cleanly.
-BURST_TILE_W, BURST_TILE_H = 640, 480
+BURST_SEC = 1.5  # Locator times come from ~1.09s-spaced tiles: ±0.75 s covers rounding cleanly.
+BURST_TILE_W, BURST_TILE_H = 480, 360
 BURST_HEADER_H = 24
 BURST_CROP_FRACTION = 0.65
 
@@ -131,7 +131,7 @@ def build_bursts(
                 draw.text((x + 4, y + 1), f"F{index} | YT {video.time(index):.3f}s", font=font)
                 sheet.paste(tile, (x, y + BURST_HEADER_H))
             path = prefix.with_name(f"{prefix.stem}_F{group[0]}-{group[-1]}.jpg")
-            sheet.save(path, quality=90)
+            sheet.save(path, quality=85)
             result.append(FrameSheet(path, group[0], group[-1] + 1))
     finally:
         cap.release()

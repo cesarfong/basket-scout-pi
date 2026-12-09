@@ -286,8 +286,8 @@ def test_no_basket_coaching_play_keeps_located_participants(game, tmp_path, monk
 
 def test_burst_centers_cover_delayed_scoreboard_when_locator_has_no_times():
     centers = pipeline._burst_centers({"include_clip": False}, (617.0, 629.0))
-    assert centers == pytest.approx([622.4, 624.2, 625.8, 626.0, 627.0, 627.8])
-    # With ±0.9s per burst (BURST_SEC=1.8), coverage spans 621.5s..628.7s.
+    assert centers == pytest.approx([623.45, 624.95, 626.45, 627.95])
+    # With ±0.75s per burst (BURST_SEC=1.5), coverage spans 622.7s..628.7s continuously.
 
 
 def test_no_timestamp_fallback_verifies_recent_basket(game, tmp_path, monkeypatch):
@@ -430,3 +430,36 @@ def test_bursts_zoom_around_rim_xy_excluding_empty_floor_and_ceiling(tmp_path):
     with Image.open(sheets[0].path) as im:
         center_px = im.getpixel((BURST_TILE_W // 2, BURST_HEADER_H + BURST_TILE_H // 2))
         assert center_px[1] > 180 and center_px[0] < 80  # zoomed right onto the green hoop/paint zone
+
+
+def test_expanded_verify_trims_large_empty_pass1_sheet_list(tmp_path, monkeypatch):
+    from app.scoring_evidence import FramePeriod, FrameSheet
+
+    video = FramePeriod(tmp_path / "unused.mp4", 0.0, 30.0, 0.0, 40.0, 1200)
+    monkeypatch.setattr(pipeline, "build_zoom_grid", lambda *args: None)
+    monkeypatch.setattr(pipeline, "_locate_play", lambda *args: {"include_clip": False, "possible_scoring": True})
+    batches = []
+
+    def fake_bursts(vid, window, *_args):
+        if window[0] >= 12.0:
+            return [FrameSheet(tmp_path / f"p1_{i}.jpg", 360 + i * 12, 372 + i * 12) for i in range(10)]
+        return [FrameSheet(tmp_path / f"p2_{i}.jpg", i * 12, 12 + i * 12) for i in range(6)]
+
+    def fake_verify(_settings, _roster, sheets, anchor=None):
+        batches.append(len(sheets))
+        if len(batches) == 1:
+            return {"basket_points": 0, "search_direction": "earlier"}
+        return {"make_frame": 20, "basket_points": 2}
+
+    monkeypatch.setattr(pipeline, "build_bursts", fake_bursts)
+    monkeypatch.setattr(pipeline, "_verify_bursts", fake_verify)
+    settings = Settings(
+        gemini_api_key="test", gemini_scan_model="scan", gemini_audit_model="audit",
+        host="localhost", port=8080, public_base_url="http://localhost",
+        data_dir=tmp_path, ffmpeg_bin="ffmpeg",
+    )
+    audited = pipeline._audit_candidate(
+        settings, video, "P1", 25, pipeline._Candidate("RIGHT", score_increment=True), "", set(), tmp_path,
+    )
+    assert batches == [10, 8]  # 10 Pass-1 sheets trimmed to 2 boundary sheets + 6 Pass-2 sheets
+    assert audited.event["basket_points"] == 2
