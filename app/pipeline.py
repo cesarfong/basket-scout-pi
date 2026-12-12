@@ -17,7 +17,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path, PureWindowsPath
@@ -1432,6 +1432,7 @@ class _Audited:
     include: bool
     make_frame: int | None
     note: str | None
+    evidence_filenames: list[str] = field(default_factory=list)
 
 
 def _audit_candidate(settings, video, label, sec, candidate, roster, tracked, zoom_dir):
@@ -1442,13 +1443,16 @@ def _audit_candidate(settings, video, label, sec, candidate, roster, tracked, zo
     base = zoom_dir / f"{label}_{sec}.jpg"
 
     grids: list[ZoomGrid | None] = []
+    evidence_filenames: list[str] = []
 
     def locate(w, path):
         if candidate.rim_xy is not None:
             grids.append(build_zoom_grid(video, w, candidate.direction, path, candidate.rim_xy))
         else:
             grids.append(build_zoom_grid(video, w, candidate.direction, path))
-        return _locate_play(settings, label, sec, candidate, roster, path)
+        result = _locate_play(settings, label, sec, candidate, roster, path)
+        evidence_filenames.append(path.name)
+        return result
 
     overview = locate(window, base)
     views = [(window, overview)]
@@ -1510,7 +1514,13 @@ def _audit_candidate(settings, video, label, sec, candidate, roster, tracked, zo
                     break
         expanded = direction in ("earlier", "later") and expand(direction)
         context = f"{roster}\nPeriod {label}, candidate YT {sec}s, attacking {candidate.direction}."
-        raw = _verify_bursts(settings, context, sheets)
+
+        def verify(anchor=None):
+            result = _verify_bursts(settings, context, sheets, anchor)
+            evidence_filenames.extend(s.path.name for s in sheets)
+            return result
+
+        raw = verify()
         roles = resolve_attribution(raw, tracked, sheets)
         direction = raw.get("search_direction")
         _, stop_win = video.indices(window)
@@ -1523,7 +1533,7 @@ def _audit_candidate(settings, video, label, sec, candidate, roster, tracked, zo
             and max_stop < stop_win - round(1.5 * video.fps)
         )
         if missing_pre_scoreboard_tail and gather_tail(video.time(max_stop)):
-            more = _verify_bursts(settings, context, sheets)
+            more = verify()
             raw = _expanded_verdict(raw, roles, more, tracked, sheets)
             roles = resolve_attribution(raw, tracked, sheets)
         else:
@@ -1537,7 +1547,7 @@ def _audit_candidate(settings, video, label, sec, candidate, roster, tracked, zo
                     sheets[:] = [sheets[0], sheets[-1]]
                 if expand(direction):
                     anchor = raw.get("make_frame") if roles["basket_points"] else None
-                    more = _verify_bursts(settings, context, sheets, anchor)
+                    more = verify(anchor)
                     raw = _expanded_verdict(raw, roles, more, tracked, sheets)
                     roles = resolve_attribution(raw, tracked, sheets)
 
@@ -1582,7 +1592,7 @@ def _audit_candidate(settings, video, label, sec, candidate, roster, tracked, zo
         yt_sec=event_time, yt_timestamp=format_mmss(event_time), category=category, title=title,
         coach_tip=tip, clip_start_sec=start - video.offset, clip_duration_sec=clip_end - start,
         keyframes=keyframes, **roles,
-    ), included, make_frame, note)
+    ), included, make_frame, note, list(dict.fromkeys(evidence_filenames)))
 
 
 def _merge_same_basket(hits: list[_Audited], tracked: set[str]) -> dict:
@@ -1751,6 +1761,9 @@ def _audit_with_gemini(
                 scorer_number=result["scorer_number"],
                 assist_number=result["assist_number"],
                 make_frame=hits[0].make_frame,
+                evidence_filenames=list(dict.fromkeys(
+                    filename for hit in hits for filename in hit.evidence_filenames
+                )),
                 included=included,
                 play_id=play_id if included else None,
             ))

@@ -1155,8 +1155,19 @@ function renderCandidates() {
       : esc(c.yt_timestamp);
     const clip = c.included && c.play_id
       ? `<button type="button" class="linkbtn" data-goto="${esc(c.play_id)}">Ver clip</button>` : '<span class="muted">Descartada</span>';
+    const files = c.evidence_filenames || [];
+    const evidence = files.length
+      ? `<details><summary>Ver fotogramas (${files.length})</summary>` +
+        (c.make_frame != null ? `<div class="small soft">Canasta: F${esc(c.make_frame)}</div>` : "") +
+        files.map((f, i) => {
+          const href = WEB_PREFIX + "/media/" + encodeURIComponent(D.jobId) + "/evidence/" + encodeURIComponent(f);
+          const frames = /_F(\d+)-(\d+)\.jpg$/.exec(f);
+          const label = frames ? "Fotogramas F" + frames[1] + "–F" + frames[2] : "Vista general";
+          return `<div><a target="_blank" rel="noopener" href="${esc(href)}" title="${esc(f)}">${i + 1}. ${esc(label)}</a></div>`;
+        }).join("") + "</details>"
+      : '<span class="muted">Sin evidencia guardada</span>';
     return `<tr class="${c.included ? "" : "r-skip"}"><td>${esc(c.period)}</td><td>${yt}</td>
-      <td>${c.origin === "MARCADOR" ? "Marcador" : "Jugada"}</td><td class="${cls}">${esc(text)}</td><td>${clip}</td></tr>`;
+      <td>${c.origin === "MARCADOR" ? "Marcador" : "Jugada"}</td><td class="${cls}">${esc(text)}</td><td>${evidence}</td><td>${clip}</td></tr>`;
   }).join("");
 }
 function renderAll() { renderChips(); renderKpis(); renderCats(); renderPlays(); renderProfiles(); renderCandidates(); }
@@ -1266,7 +1277,7 @@ def render_game_dashboard(job: JobState, *, prefix: str = "", csrf: str = "", no
     <p id="auditSummary" class="small soft" style="margin:0"></p>
     <div class="audit-wrap">
       <table class="audit">
-        <thead><tr><th>Período</th><th>YT</th><th>Origen</th><th>Resultado</th><th>Clip</th></tr></thead>
+        <thead><tr><th>Período</th><th>YT</th><th>Origen</th><th>Resultado</th><th>Evidencia</th><th>Clip</th></tr></thead>
         <tbody id="auditRows"></tbody>
       </table>
     </div>

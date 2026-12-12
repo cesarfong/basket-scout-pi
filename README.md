@@ -47,6 +47,8 @@ Al pedir un período se descargan los segmentos que se solapan con `[inicio, fin
 
 Para acreditar puntos y asistencias, el mosaico de 12 segundos solo sirve para localizar la jugada. El análisis revisa fotogramas consecutivos del video original en torno al pase, al lanzamiento y a la canasta. Si no se distingue quién tiró, no se suman puntos a ningún jugador; una asistencia visible se puede acreditar por separado. Los rebotes y las jugadas defensivas sin indicios de canasta no requieren esa segunda revisión.
 
+En **Canastas y momentos revisados**, la columna **Evidencia → Ver fotogramas** enlaza los mosaicos JPEG enviados al modelo para cada momento, incluso si se descartó el clip. Las secuencias muestran los índices `F` y los tiempos del video; si se verificó una canasta, se indica su fotograma `F`. Estos enlaces requieren iniciar sesión en la web. Los análisis anteriores sin referencias guardadas muestran **Sin evidencia guardada**; hay que iniciar un análisis nuevo para registrar los enlaces.
+
 ### En Windows (PowerShell)
 ```powershell
 python -m venv .venv

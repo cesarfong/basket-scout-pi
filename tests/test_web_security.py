@@ -321,3 +321,44 @@ def test_reviewed_baskets_table_is_rendered_and_escaped(site):
     page = client.get(PREFIX + "/games/demo")
     assert 'id="auditBox"' in page.text and 'id="auditRows"' in page.text
     assert marker not in page.text and r"<b" in page.text
+
+
+def test_candidate_evidence_is_protected_and_limited_to_referenced_jpegs(site):
+    from app.models import CandidateAudit
+
+    client, auth, manager = site
+    filename = "P1_70_F25-36.jpg"
+    folder = manager.settings.data_dir / "jobs" / "demo" / "scoring_plays"
+    folder.mkdir(parents=True)
+    jpeg = b"\xff\xd8\xff\xd9"
+    (folder / filename).write_bytes(jpeg)
+    (folder / "unreferenced.jpg").write_bytes(b"private")
+    req = AnalyzeGameRequest(source="game.mp4")
+    row = CandidateAudit(period="P1", yt_sec=70, yt_timestamp="01:10", origin="MARCADOR",
+                         evidence_filenames=[filename])
+    job = JobState(job_id="demo", title="t", source=req.source, request=req,
+                   summary=GameSummary(game_id="demo", title="t", source=req.source,
+                                       candidate_audit=[row]))
+    manager.get_job.return_value = job
+    url = f"{PREFIX}/media/demo/evidence/{filename}"
+    for method in ("GET", "HEAD"):
+        assert client.request(method, url).status_code == 401
+    assert _login(client, auth.issue("viewer", "web", {"read"})).status_code == 303
+    page = client.get(PREFIX + "/games/demo").text
+    assert "<th>Evidencia</th>" in page and filename in page
+    for method in ("GET", "HEAD"):
+        response = client.request(method, url)
+        assert response.status_code == 200 and response.headers["content-type"] == "image/jpeg"
+        assert response.headers["cache-control"] == "no-store"
+        assert response.content == (jpeg if method == "GET" else b"")
+    assert client.get(url, headers={"Host": "machine.test"}).status_code == 404
+    for bad in ("unreferenced.jpg", "..%5C" + filename, filename.upper()):
+        assert client.get(f"{PREFIX}/media/demo/evidence/{bad}").status_code == 404
+    row.evidence_filenames.extend(["..\\scoring_plays\\" + filename, "..\\private.jpg", "secret.txt"])
+    for bad in row.evidence_filenames[1:]:
+        assert client.get(f"{PREFIX}/media/demo/evidence/{bad.replace(chr(92), '%5C')}").status_code == 404
+    row.evidence_filenames.clear()
+    assert client.get(url).status_code == 404
+    row.evidence_filenames.append(filename)
+    (folder / filename).unlink()
+    assert client.get(url).status_code == 404

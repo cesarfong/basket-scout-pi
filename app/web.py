@@ -20,7 +20,7 @@ from app import operations
 from app.auth import Credentials, Principal
 from app.config import Settings
 from app.jobs import JobCapacityError, JobManager, JobResumeError
-from app.media import PREVIEW_FILENAME, WEB_JOB_ID, annotated_media_path, preview_url_path
+from app.media import PREVIEW_FILENAME, WEB_JOB_ID, annotated_media_path, evidence_media_path, preview_url_path
 from app.models import AnalyzeGameRequest, JobStage
 from app.pipeline import redact_activity_text
 from app.templates import render_game_dashboard, render_home_page, render_login
@@ -191,6 +191,14 @@ def register_web(app: FastAPI, cfg: Settings, manager: JobManager, auth: Credent
             raise HTTPException(404)
         media_type = "image/jpeg" if filename == PREVIEW_FILENAME else "video/mp4"
         return FileResponse(path, media_type=media_type, filename=filename if download else None)
+
+    @site.api_route("/media/{job_id}/evidence/{filename}", methods=["GET", "HEAD"])
+    def evidence(job_id: str, filename: str) -> FileResponse:
+        job = manager.get_job(_job_id(job_id))
+        path = evidence_media_path(cfg.data_dir, job, filename) if job else None
+        if path is None:
+            raise HTTPException(404)
+        return FileResponse(path, media_type="image/jpeg")
 
     @site.post("/web/games")
     def submit(req: AnalyzeGameRequest) -> dict:

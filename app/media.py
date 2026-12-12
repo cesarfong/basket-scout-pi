@@ -37,6 +37,21 @@ def preview_url_path(data_dir: Path, job: JobState) -> str | None:
     return None
 
 
+def evidence_media_path(data_dir: Path, job: JobState, filename: str) -> Path | None:
+    if (not WEB_JOB_ID.fullmatch(job.job_id)
+            or not re.fullmatch(r"[\w -][\w .-]{0,200}\.jpg", filename)
+            or not job.summary
+            or not any(filename in c.evidence_filenames for c in job.summary.candidate_audit)):
+        return None
+    path = data_dir.resolve() / "jobs" / job.job_id / "scoring_plays" / filename
+    try:
+        if path.resolve(strict=True) == path and path.is_file():
+            return path
+    except (OSError, RuntimeError):
+        return None
+    return None
+
+
 def build_clip_preview(directory: Path, plays: list[PlayEvent]) -> str | None:
     """Sample up to four distinct rendered clips in summary order; never replace a failed read with a blank tile."""
     import cv2
