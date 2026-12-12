@@ -154,6 +154,9 @@ class CandidateAudit(BaseModel):
     scorer_number: str | None = None
     assist_number: str | None = None
     make_frame: int | None = Field(default=None, description="Source frame where the ball goes in")
+    evidence_filenames: list[str] = Field(
+        default_factory=list, description="JPEG overviews and frame bursts submitted to the vision model"
+    )
     included: bool = Field(default=False, description="Whether the moment became a clip")
     play_id: str | None = Field(default=None, description="play_id of the clip, when included")
 

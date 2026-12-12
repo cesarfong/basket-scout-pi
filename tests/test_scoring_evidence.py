@@ -70,6 +70,7 @@ def test_wire_jpegs_locate_rejected_increment_and_extend_clip(
     provider, game, tmp_path, monkeypatch,
 ):
     calls = []
+    submitted_images = set()
 
     async def post(url, **kwargs):
         body = kwargs["json"]
@@ -80,6 +81,8 @@ def test_wire_jpegs_locate_rejected_increment_and_extend_clip(
             parts = body["contents"][0]["parts"]
             payloads = [p["inlineData"]["data"] for p in parts[1:]]
         prompt = parts[0]["text"]
+        if "storyboard contact sheets" not in prompt:
+            submitted_images.update(base64.b64decode(p) for p in payloads)
         if "storyboard contact sheets" in prompt:
             output = {"scoreboard_increments_yt_sec": [110], "notable_hustle_yt_sec": [110]}
         elif "Locate the action" in prompt:
@@ -119,8 +122,12 @@ def test_wire_jpegs_locate_rejected_increment_and_extend_clip(
         return httpx.Response(200, json=reply, request=httpx.Request("POST", url))
 
     monkeypatch.setattr(pipeline, "_post_vision", post)
-    plays, stats, notes, _ = _run(game, tmp_path, provider)
+    plays, stats, notes, reviewed = _run(game, tmp_path, provider)
     assert calls == ["locate", "verify", "locate", "verify"]
+    row, = reviewed
+    assert len(row.evidence_filenames) == len(set(row.evidence_filenames))
+    assert {(tmp_path / "scoring_plays" / name).read_bytes()
+            for name in row.evidence_filenames} == submitted_images
     play, = plays
     assert play.yt_sec == 95 and any("F41" in n for n in notes)
     # Earlier evidence starts the clip; the original window and its 3s post-roll remain.
@@ -143,10 +150,13 @@ def test_wire_jpegs_locate_rejected_increment_and_extend_clip(
 
 def test_same_make_merges_compatible_roles_but_keeps_distinct_baskets_and_defense(game, tmp_path, monkeypatch):
     verified = []
+    submitted = {}
 
     def vision(settings, stage, prompt, images, *, on_attempt=None):
         if stage == "scan":
             return {"scoreboard_increments_yt_sec": [104, 105], "notable_hustle_yt_sec": [110, 119]}
+        sec = int(re.search(r"(?:around|candidate) YT (\d+)s", prompt)[1])
+        submitted.setdefault(sec, set()).update(image.name for image in images)
         if "Locate the action" in prompt:
             sec = int(re.search(r"around YT (\d+)s", prompt)[1])
             if sec == 119:
@@ -182,6 +192,11 @@ def test_same_make_merges_compatible_roles_but_keeps_distinct_baskets_and_defens
     assert [(s.points, s.assists, s.steals_blocks) for s in stats] == [(3, 0, 1), (0, 1, 0)]
     # Requested 92-120 s inside a 90.4-120.4 s video: 28 s of play for both players.
     assert {(s.minutes_played, s.estimated_distance_m) for s in stats} == {(0.5, 58)}
+    for row in reviewed:
+        assert set(row.evidence_filenames) == set().union(*(submitted[s] for s in row.scan_secs))
+    monkeypatch.setattr(pipeline, "_audit_candidate",
+                        lambda *args: pytest.fail("A resumed audit must reuse its checkpoint"))
+    assert _run(game, tmp_path)[3] == reviewed
 
 
 @pytest.mark.parametrize("second_make", [72, 71])
@@ -463,3 +478,23 @@ def test_expanded_verify_trims_large_empty_pass1_sheet_list(tmp_path, monkeypatc
     )
     assert batches == [10, 8]  # 10 Pass-1 sheets trimmed to 2 boundary sheets + 6 Pass-2 sheets
     assert audited.event["basket_points"] == 2
+    assert {f"p1_{i}.jpg" for i in range(10)} <= set(audited.evidence_filenames)
+    assert {f"p2_{i}.jpg" for i in range(6)} <= set(audited.evidence_filenames)
+
+
+def test_discarded_candidate_retains_submitted_evidence(game, tmp_path, monkeypatch):
+    submitted = set()
+
+    def vision(settings, stage, prompt, images, *, on_attempt=None):
+        if stage == "scan":
+            return {"scoreboard_increments_yt_sec": [104]}
+        submitted.update(image.name for image in images)
+        if "Locate the action" in prompt:
+            return {"include_clip": False}
+        return {"basket_points": 0}
+
+    monkeypatch.setattr(pipeline, "_vision_generate_json", vision)
+    plays, _, _, reviewed = _run(game, tmp_path)
+    row, = reviewed
+    assert not plays and not row.included and row.verified
+    assert set(row.evidence_filenames) == submitted
